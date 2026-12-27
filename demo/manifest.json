@@ -4,17 +4,30 @@
     {
       "time": 0,
       "end": 10,
-      "label": "Opening"
+      "label": "Opening",
+      "sourceStart": 0,
+      "sourceEnd": 10
     },
     {
       "time": 10,
       "end": 20,
-      "label": "Strongest"
+      "label": "Strongest",
+      "sourceStart": 281.1,
+      "sourceEnd": 291.1
     },
     {
       "time": 20,
       "end": 30,
-      "label": "Ending"
+      "label": "Ending",
+      "sourceStart": 337.093,
+      "sourceEnd": 347.093
+    },
+    {
+      "time": 30,
+      "end": 40,
+      "label": "2:25–2:35 (Noise check)",
+      "sourceStart": 145,
+      "sourceEnd": 155
     }
   ],
   "tracks": [

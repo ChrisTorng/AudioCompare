@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict');const path=require('node:path');const files=require('node:fs');const count=JSON.parse(files.readFileSync(path.join(__dirname,'..','demo','manifest.json'),'utf8')).tracks.length;
+const assert=require('node:assert/strict');const path=require('node:path');const files=require('node:fs');const manifest=JSON.parse(files.readFileSync(path.join(__dirname,'..','demo','manifest.json'),'utf8'));const count=manifest.tracks.length,duration=manifest.markers.at(-1).end;
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
  const browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'msedge',args:['--mute-audio']});
@@ -9,7 +9,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.waitForFunction(n=>document.querySelectorAll('.track').length===n&&document.querySelector('#status').textContent.includes('Demo ready'),count,{timeout:120000});
   assert.equal(await page.locator('.track').count(),count);
   assert.equal(await page.locator('#loop-enabled').isChecked(),true);
-  assert.equal(Number(await page.locator('#loop-to').inputValue()),30);
+  assert.equal(Number(await page.locator('#loop-to').inputValue()),duration);
   assert.equal(await page.locator('#spec-grid .spec-card').count(),1);
   await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));
   assert(await page.locator('#spec-grid canvas').evaluate(c=>new Set(c.getContext('2d').getImageData(0,0,c.width,c.height).data).size>30));
@@ -35,7 +35,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert((await page.locator('#markers button').nth(1).textContent()).includes('Strongest'));
   assert((await page.locator('#detail-range').textContent()).includes('0:10.00'));
   assert((await page.locator('#detail-range').textContent()).includes('0:20.00'));
-  assert.equal(await page.locator('#loop-dividers i').count(),2);
+  assert.equal(await page.locator('#loop-dividers i').count(),manifest.markers.length-1);
   assert(await page.locator('#loop-wave').evaluate(c=>new Set(c.getContext('2d').getImageData(0,0,c.width,c.height).data).size>12));
   await page.locator('.track').nth(2).locator('.exclude').click();
   assert.equal(await page.locator('.track:visible').count(),count-1);
@@ -53,7 +53,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(Number(await page.locator('#loop-from').inputValue()),2);assert.equal(Number(await page.locator('#loop-to').inputValue()),2.3);
   await page.click('#play');await page.waitForTimeout(750);let loopPos=Number(await page.locator('#seek').inputValue());assert(loopPos>=2&&loopPos<=2.3,'loop position '+loopPos);assert((await page.locator('#play').textContent()).includes('Pause'));
   await page.click('#play');await page.click('#loop-full');
-  const strip=await page.locator('#loop-strip').boundingBox();await page.mouse.move(strip.x+strip.width/6,strip.y+strip.height/2);await page.mouse.down();await page.mouse.move(strip.x+strip.width*.4,strip.y+strip.height/2,{steps:12});await page.mouse.up();assert(Math.abs(Number(await page.locator('#loop-from').inputValue())-5)<.12);assert(Math.abs(Number(await page.locator('#loop-to').inputValue())-12)<.12);await page.click('#loop-full');
+  const strip=await page.locator('#loop-strip').boundingBox();await page.mouse.move(strip.x+strip.width*5/duration,strip.y+strip.height/2);await page.mouse.down();await page.mouse.move(strip.x+strip.width*12/duration,strip.y+strip.height/2,{steps:12});await page.mouse.up();assert(Math.abs(Number(await page.locator('#loop-from').inputValue())-5)<.12);assert(Math.abs(Number(await page.locator('#loop-to').inputValue())-12)<.12);await page.click('#loop-full');
   // Test actual sample mixing in the browser's offline audio renderer.
   const values=await page.evaluate(async()=>{
     const {CompareEngine}=await import('./engine.js');
@@ -99,10 +99,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   }
   await page.locator('#folder').setInputFiles(path.join(__dirname,'..','demo'));
   await page.waitForFunction(n=>document.querySelectorAll('.track').length===n&&document.querySelector('#status').textContent.includes('Folder ready:'),count,{timeout:120000});
-  assert.equal(await page.locator('.track').count(),count);assert.equal(await page.locator('#markers button').count(),3);
+  assert.equal(await page.locator('.track').count(),count);assert.equal(await page.locator('#markers button').count(),manifest.markers.length);
   assert.equal(await page.locator('.track').first().locator('b').textContent(),'Original');
   assert.equal(await page.locator('#reference option:checked').textContent(),'Original');
-  if(process.env.SCREENSHOT_PATH){await page.setViewportSize({width:1200,height:1020});await page.locator('#markers button').nth(1).click();await page.locator('.track').nth(2).locator('.right').click();await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:process.env.SCREENSHOT_PATH,fullPage:false});}
+  const last=manifest.markers.at(-1);await page.locator('#markers button').last().click();assert.equal(Number(await page.locator('#loop-from').inputValue()),last.time);assert.equal(Number(await page.locator('#loop-to').inputValue()),last.end);await page.click('#play');await page.waitForTimeout(200);assert(Number(await page.locator('#seek').inputValue())>=last.time);await page.click('#play');
+  if(process.env.SCREENSHOT_PATH){await page.setViewportSize({width:1200,height:1020});await page.locator('#markers button').last().click();await page.locator('.track').nth(15).locator('.right').click();await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:process.env.SCREENSHOT_PATH,fullPage:false});}
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   await page.click('#clear');assert.equal(await page.locator('.track').count(),0);assert.equal(await page.locator('#demo').isEnabled(),true);assert.deepEqual(failures,[]);
