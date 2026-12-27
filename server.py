@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import webbrowser
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent
@@ -99,9 +100,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8767)
+    parser.add_argument("--open", action="store_true", help="Open the default browser")
     args = parser.parse_args()
     with http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         print(f"AudioCompare: http://127.0.0.1:{server.server_port}/", flush=True)
+        if args.open:
+            webbrowser.open(f"http://127.0.0.1:{server.server_port}/")
         server.serve_forever()
 if __name__ == "__main__":
     main()

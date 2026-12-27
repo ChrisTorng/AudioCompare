@@ -44,7 +44,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   }
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
-  assert.deepEqual(failures,[]);
+  await page.click('#clear');assert.equal(await page.locator('.track').count(),0);assert.equal(await page.locator('#demo').isEnabled(),true);assert.deepEqual(failures,[]);
   console.log('PASS: nine real demo decodes, live switching, split and swap, seek, offline sample-accurate stereo routing, optional video import, mobile fit',JSON.stringify(values));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});
