@@ -64,3 +64,11 @@ The 8–16 kHz half-second attenuation span measures change in processed-vs-orig
 | 18-uvr-mdx-hq1 | -0.34 | 0.998690 | -0.34 | -2.73 to -0.84 |
 
 The same M model run over an independent 18-second context reproduced the full-render half-second attenuation to 0.01 dB. This is consistent with model behavior, not a long-context seam. S Piano is the less aggressive candidate: it retains the 1–4 kHz band, has a much smaller high-frequency attenuation span, and preserves the earlier strong-piano excerpt. These are measurements rather than listening ratings.
+
+## Right-channel and repeatability check
+
+The final ten seconds in the 40-second demo are from the complete M Piano lossless render, with only approximately 5 ms edge fades and 16-bit quantization. The central samples match that full render to quantization accuracy. The aligned video AAC differs minimally from the lossless result (correlation 0.999996); a candidate brief right-channel high-frequency transient around source time 152.325 s is already present in the original recording. It is not evidence of a new AAC transient.
+
+Two independent runs of the entire DeFormer M recording produced byte-identical FLAC files, with all 16,660,480 samples per channel identical. Two independent 18-second context runs were also sample-identical to each other, and the central 10 seconds agreed with the complete render to below -141 dBFS residual. An exact 10-second run without surrounding context differed significantly in high-frequency attenuation. Arbitrarily chopping the recording is therefore not a recommended workaround.
+
+The local full-length collection additionally contains the aligned decoded AAC from the processed video for direct comparison. Use Source R only to compare the original right channel, or Stereo / split mix for the original stereo or the usual folded-channel split. The four loop presets reference the original performance times; the full audio files are not distributed in the repository.

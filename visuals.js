@@ -12,13 +12,13 @@ export function makePeaks(buffer,bins=BINS){
   }return a;
 }
 export function peakAt(track,start,end){
-  if(!track||!track.peaks||end+track.offset<=0||start+track.offset>=track.buffer.duration)return 0;
-  const n=track.peaks.length,d=track.buffer.duration;
+  if(!track||!track.peaks||end+track.offset<=0||start+track.offset>=(track.logicalDuration??track.buffer.duration))return 0;
+  const n=track.peaks.length,d=track.logicalDuration??track.buffer.duration;
   // When zoomed closer than one cached bin, measure the actual source samples.
-  if(end-start<d/n){
-    const b=track.buffer,l=b.getChannelData(0),r=b.numberOfChannels>1?b.getChannelData(1):l;
-    const a=clamp(Math.floor((start+track.offset)*b.sampleRate),0,l.length),z=clamp(Math.ceil((end+track.offset)*b.sampleRate),a,l.length);
-    let v=0;for(let i=a;i<z;i++)v=Math.max(v,Math.abs(l[i]),Math.abs(r[i]));return v*dbGain(track.db);
+  if(end-start<d/n&&(!track.virtual||(track.detailWindow&&start>=track.detailWindow.start&&end<=track.detailWindow.end))){
+    const b=track.virtual?track.detailWindow.buffer:track.buffer,l=b.getChannelData(0),r=b.numberOfChannels>1?b.getChannelData(1):l,offset=track.virtual?-track.detailWindow.start:track.offset;
+    const a=clamp(Math.floor((start+offset)*b.sampleRate),0,l.length),z=clamp(Math.ceil((end+offset)*b.sampleRate),a,l.length);
+    let v=0;for(let i=a;i<z;i++){const peak=track.focus==='left'?Math.abs(l[i]):track.focus==='right'?Math.abs(r[i]):track.focus==='mono'?Math.abs((l[i]+r[i])*.5):Math.max(Math.abs(l[i]),Math.abs(r[i]));v=Math.max(v,peak)}return v*dbGain(track.db);
   }
   const a=clamp(Math.floor((start+track.offset)/d*n),0,n-1),b=clamp(Math.ceil((end+track.offset)/d*n),a+1,n);
   let v=0;for(let i=a;i<b;i++)v=Math.max(v,track.peaks[i]);
@@ -30,7 +30,7 @@ export function drawWave(canvas,t,reference,duration,position,start=0,end=durati
   const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;if(!w||!h||end<=start)return;
   const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
   if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph}
-  const key=[pw,ph,start,end,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db,markers.map(m=>m.time).join(',')].join('|');
+  const key=[pw,ph,start,end,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db,canvas.id==='detail-wave'?t.detailWindow?.key:'',canvas.id==='detail-wave'?reference?.detailWindow?.key:'',canvas.id==='detail-wave'?t.focus:'',canvas.id==='detail-wave'?reference?.focus:'',markers.map(m=>m.time+':'+m.end).join(',')].join('|');
   if(canvas._waveKey!==key){
     const bg=document.createElement('canvas');bg.width=pw;bg.height=ph;
     const g=bg.getContext('2d');g.fillStyle=BG;g.fillRect(0,0,pw,ph);
@@ -42,7 +42,7 @@ export function drawWave(canvas,t,reference,duration,position,start=0,end=durati
       g.fillStyle=COMMON;g.fillRect(i,ph-base,1,base);
       if(top>base){g.fillStyle=bands.added>0?POS:NEG;g.fillRect(i,ph-top,1,top-base)}
     }
-    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);for(const m of markers){if(m.time>start&&m.time<end){g.fillStyle='#8ecee3';g.fillRect(Math.round((m.time-start)/(end-start)*pw),0,Math.max(1,2*dpr),ph)}}canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
+    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);for(const m of markers){if(m.time>start&&m.time<end){g.fillStyle='#8ecee3';g.fillRect(Math.round((m.time-start)/(end-start)*pw),0,Math.max(1,2*dpr),ph)}if(m.end>start&&m.end<end&&!markers.some(x=>Math.abs(x.time-m.end)<.001)){g.fillStyle='#8ecee380';g.fillRect(Math.round((m.end-start)/(end-start)*pw),0,Math.max(1,dpr),ph)}}canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
   }
   const x=Math.round(clamp((position-start)/(end-start),0,1)*(pw-1));if(canvas._cursor===x)return;
   const g=canvas.getContext('2d');g.drawImage(canvas._waveBg,0,0);g.fillStyle='#75e5d4';g.fillRect(x,0,Math.max(1,dpr),ph);canvas._cursor=x;
@@ -65,7 +65,7 @@ for(let j=0;j<N/2;j++){COS[j]=Math.cos(-2*Math.PI*j/N);SIN[j]=Math.sin(-2*Math.P
 function fftAt(track,time,re,im){
  const b=track.buffer,sr=b.sampleRate,from=Math.round((time+track.offset)*sr-N/2);
  const l=b.getChannelData(0),r=b.numberOfChannels>1?b.getChannelData(1):l;
- for(let k=0;k<N;k++){const i=from+k,v=i>=0&&i<l.length?(l[i]+r[i])*.5:0;re[REV[k]]=v*WIN[k];im[REV[k]]=0}
+ for(let k=0;k<N;k++){const i=from+k,v=i>=0&&i<l.length?(track.focus==='left'?l[i]:track.focus==='right'?r[i]:(l[i]+r[i])*.5):0;re[REV[k]]=v*WIN[k];im[REV[k]]=0}
  for(let size=2;size<=N;size*=2){const half=size/2,step=N/size;for(let a=0;a<N;a+=size)for(let j=0;j<half;j++){
    const u=a+j,v=u+half,ci=j*step,tr=re[v]*COS[ci]-im[v]*SIN[ci],ti=re[v]*SIN[ci]+im[v]*COS[ci];
    re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;
@@ -78,7 +78,18 @@ function bands(sr){
 }
 const cache=new WeakMap();
 export async function spectrogram(track,duration,valid=()=>true,start=0,end=duration){
- const key=[start,end,track.offset,track.db].join('|'),cached=cache.get(track);if(cached?.key===key)return cached.data;
+ if(track.virtual){
+  if(end-start<=20){
+   const b=await track.readWindow(start,end);if(!valid())return null;
+   track.detailWindow={buffer:b,start,end,key:[start,end,track.offset].join(':')};
+   return spectrogram({...track,virtual:false,buffer:b,offset:-start},duration,valid,start,end)
+  }
+  const raw=await (track.overviewSpectrum??=(track.remote.spectrum().catch(e=>{track.overviewSpectrum=null;throw e})));if(!valid())return null;
+  const data=new Float32Array(W*H),d=track.logicalDuration;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const t=start+(x+.5)/W*(end-start)+track.offset,i=Math.floor(t/d*W);data[y*W+x]=(i<0||i>=W?-120:raw[y*W+i])+track.db}
+  return data;
+ }
+ const key=[start,end,track.offset,track.db,track.focus].join('|'),cached=cache.get(track);if(cached?.key===key)return cached.data;
  const data=new Float32Array(W*H),re=new Float32Array(N),im=new Float32Array(N),ranges=bands(track.buffer.sampleRate);
  const scale=4/N;
  for(let x=0;x<W;x++){

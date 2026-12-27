@@ -15,3 +15,7 @@
 @media(max-width:660px){.track{grid-template-columns:minmax(0,1fr) 65px 55px}.track-main{grid-column:1/-1}.track-controls{grid-column:1;grid-row:2;flex-wrap:wrap}.track-controls button{min-width:28px}.track-controls .listen{flex:0}.selection-row{flex-wrap:wrap}.selection-row #winner-label{text-align:left;flex-basis:100%}}
 
 #difference-part{font:12px system-ui;color:var(--text);background:#18232c;border:1px solid var(--line);border-radius:5px;padding:5px}#difference-part:disabled{opacity:.5}#difference-state{font-size:11px;color:var(--muted)}
+
+#channel-focus{font:12px system-ui;color:var(--text);background:#18232c;border:1px solid var(--line);border-radius:5px;padding:5px}
+
+#loop-dividers i.marker-end{border-left:1px dashed #8ecee3}

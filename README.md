@@ -15,7 +15,20 @@ Local, synchronized audio A/B comparison. Choose the best recording or processin
 - Every small waveform compares the upper amplitude envelope against the selected reference using a common scale: white = shared peak height, amber = added, blue = reduced. The enlarged monitor shows the active recording, or L and R plus their frequency-domain difference. Spectrograms use the old music-player magma palette and a shared dB scale, with no normalization.
 - **Hear difference** subtracts the reference sample-by-sample with the configured offsets and gains (no automatic normalization). In split mode each ear independently subtracts the same reference. Added-dominant and Removed-dominant isolate approximate STFT residual components by comparing energy in each time-frequency bin (up to 120 seconds per selected range; computation is asynchronous). They are complementary, not independent physically separated sources: phase changes or poor alignment can also appear as differences.
 - The shared Web Audio clock schedules all decoded tracks at the same instant. Selection changes gain ramps (~8 ms) without restarting sources. Seek, pause and offset changes reschedule on the common clock.
-- Memory limit: 900 MiB decoded PCM across tracks. The FFmpeg helper accepts up to 2 GiB per input and up to 30 minutes of audio. Temporary conversions are automatically removed. The server listens only on loopback. Local user recordings are never copied into the repository.
+- **Source channel** selects the original left, right, or mono mix for every recording. Stereo A/B keeps both channels by default; Split L/R uses a mono mix by default. Selecting Source R only compares the original right channel in both ears, rather than folding it into a mix.
+- Memory limit for ordinary file imports: 900 MiB decoded PCM across tracks. The FFmpeg helper accepts up to 2 GiB per input and up to 30 minutes of audio. Temporary conversions are automatically removed. The server listens only on loopback. Local user recordings are never copied into the repository.
+
+## Full-length local collections
+
+The **Full recordings** button opens an optional prepared local collection; `?collection=1&channel=right` opens it in original-right-channel listening mode. A collection keeps the complete recordings on disk, with overview waveforms and source-time loop presets. No audio is copied to this repository or sent to an external service.
+
+1. Put aligned 48 kHz stereo FLAC or WAV files in a local folder. `local-media/full-comparison` is the default and is Git-ignored.
+2. With Python 3.10+ and NumPy installed, run `python prepare_collection.py local-media/full-comparison --template demo/manifest.json` (or omit the template to discover all local recordings; a template can supply labels and source-time loop ranges).
+3. Start `python server.py --collection PATH` for another prepared folder, or `python server.py` for the default. Open **Full recordings**, or select that prepared folder in the file picker.
+
+![Full-length local comparison with source-right channel focus](docs/full-collection.webp)
+
+A small sample-exact audio window is fetched from the loopback decoder for every candidate. Short loops are native Web Audio loops; longer playback queues synchronized blocks in advance and releases old buffers. The common clock and gain switching preserve exact timing, including the exact-residual audition. The processing gain recorded in local metadata is clipping protection, not automatic loudness normalization. For long-range detail the precomputed spectrum is the stereo-mix overview; short-range spectra reflect the selected source channel. No redundant CI artifacts are used.
 
 ## Demo
 
@@ -26,5 +39,7 @@ ChrisTorng's public performance of Liszt's *La campanella*, Taipei Daan Park MRT
 `npm test` runs the transport and routing unit tests (Node 20+; no packages needed).
 
 For the optional real-browser test, install Playwright, launch the server, and run `node tests/browser.test.cjs`. Set `PLAYWRIGHT_MODULE` to an existing Playwright installation, `BROWSER_CHANNEL` to `msedge` (default) or `chrome`, and optionally `VIDEO_TEST_PATH` to a local video.
+
+For streaming browser regression tests, start a prepared test collection with the two 25-second constant-PCM fixture files (`tests/make-stream-fixture.py`), launch `server.py --port 8769 --collection PATH`, then run `node tests/stream-browser.test.cjs`. It verifies sample-exact range responses, native looping, stereo and source-channel focus, and uninterrupted audio across a 10-second streaming block boundary.
 
 MIT source code.

@@ -19,3 +19,15 @@ test('added and removed dominant components reconstruct the signed residual',()=
  assert(Math.sqrt(ea/(n-2048))<.0001);assert(Math.sqrt(er/(n-2048))<.0001);assert(err<1e-9);
  const same=splitResidual(a,a);assert(same.added.every(x=>x===0));assert(same.reduced.every(x=>x===0));
 });
+
+import {sourceWindow,nextBlock} from '../stream-engine.js';
+test('streaming aligns exact source frames and pads offsets without moving timeline',()=>{
+ assert.deepEqual(sourceWindow(2,3,.25,480000),{frames:48000,readStart:108000,readCount:48000,pad:0});
+ assert.deepEqual(sourceWindow(0,1,-.25,480000),{frames:48000,readStart:0,readCount:36000,pad:12000});
+ assert.deepEqual(sourceWindow(9.5,10.5,0,480000),{frames:48000,readStart:456000,readCount:24000,pad:0});
+});
+test('stream blocks wrap at exact loop endpoints and do not skip final short block',()=>{
+ assert.deepEqual(nextBlock(5,25,true,2,10),{start:5,stop:15,next:15});
+ assert.deepEqual(nextBlock(24,25,true,2,10),{start:24,stop:25,next:2});
+ assert.deepEqual(nextBlock(24,25,false,0,10),{start:24,stop:25,next:null});
+});

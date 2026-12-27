@@ -32,7 +32,7 @@ export function routeTargets(id, selection, mode, db=0, differenceReference=null
 export class CompareEngine {
   constructor(ctx) {
     this.ctx=ctx;this.tracks=[];this.playing=false;this.position=0;this.started=0;
-    this.mode='stereo';this.differenceReference=null;this.monitor=null;this.selection={stereo:null,left:null,right:null};
+    this.mode='stereo';this.channelFocus='stereo';this.differenceReference=null;this.monitor=null;this.selection={stereo:null,left:null,right:null};
     this.loopEnabled=true;this.loopStart=0;this.loopEnd=null;this.timer=null;this.partial=[];
     this.master=ctx.createGain();this.master.gain.value=.8;this.master.connect(ctx.destination);
   }
@@ -46,11 +46,16 @@ export class CompareEngine {
   }
   add(id,buffer,offset=0,db=0) {
     const direct=this.ctx.createGain(),mono=this.ctx.createGain(),left=this.ctx.createGain(),right=this.ctx.createGain();
+    const input=this.ctx.createGain(),stereoInput=this.ctx.createGain(),mixInput=this.ctx.createGain(),lInput=this.ctx.createGain(),rInput=this.ctx.createGain(),focusBus=this.ctx.createGain(),monoDirect=this.ctx.createGain(),splitter=this.ctx.createChannelSplitter(2);
+    input.channelCount=2;input.channelCountMode='explicit';input.channelInterpretation='speakers';
+    for(const node of [mixInput,focusBus]){node.channelCount=1;node.channelCountMode='explicit';node.channelInterpretation='speakers'}
+    input.connect(stereoInput);stereoInput.connect(direct);input.connect(mixInput);mixInput.connect(focusBus);input.connect(splitter);splitter.connect(lInput,0);splitter.connect(rInput,1);lInput.connect(focusBus);rInput.connect(focusBus);focusBus.connect(mono);focusBus.connect(monoDirect);monoDirect.connect(direct);
     mono.channelCount=1;mono.channelCountMode='explicit';mono.channelInterpretation='speakers';
     const stereo=this.ctx.createChannelMerger(2);
     direct.connect(this.master);mono.connect(left);mono.connect(right);
     left.connect(stereo,0,0);right.connect(stereo,0,1);stereo.connect(this.master);
-    const t={id,buffer,offset,db,direct,mono,left,right,stereo,sources:new Set()};
+    const t={id,buffer,offset,db,direct,mono,left,right,stereo,input,stereoInput,mixInput,lInput,rInput,focusBus,monoDirect,splitter,focus:this.channelFocus,sources:new Set()};
+    this.applyFocus(t,0);
     for(const n of [direct,left,right])n.gain.value=0;
     const p=this.time;this.tracks.push(t);
     if(this.selection.stereo===null)this.selection={stereo:id,left:id,right:id};
@@ -61,12 +66,18 @@ export class CompareEngine {
     const t=this.tracks.find(t=>t.id===id);if(!t)return;
     const was=this.playing,p=this.time;this.stopSources();
     this.tracks=this.tracks.filter(x=>x!==t);if(this.differenceReference===id)this.differenceReference=null;
-    for(const n of [t.direct,t.mono,t.left,t.right,t.stereo])n.disconnect();
+    for(const n of [t.direct,t.mono,t.left,t.right,t.stereo,t.input,t.stereoInput,t.mixInput,t.lInput,t.rInput,t.focusBus,t.monoDirect,t.splitter])n?.disconnect();
     for(const key of Object.keys(this.selection))if(this.selection[key]===id)this.selection[key]=this.tracks[0]?.id??null;
     this.position=clamp(p,0,this.duration);this.playing=false;
     if(!this.tracks.length){this.loopStart=0;this.loopEnd=null}
     if(was&&this.duration>0)this.start(this.position);else this.applyRoutes(0);
   }
+  applyFocus(t,ramp=.008){
+    const f=this.channelFocus; t.focus=f;
+    const values=[f==='stereo'?1:0,['stereo','mono'].includes(f)?1:0,f==='left'?1:0,f==='right'?1:0,f==='stereo'?0:1];
+    [t.stereoInput,t.mixInput,t.lInput,t.rInput,t.monoDirect].forEach((n,i)=>{if(!n)return;const p=n.gain,now=this.ctx.currentTime;p.cancelScheduledValues(now);if(ramp)p.setTargetAtTime(values[i],now,.003);else p.setValueAtTime(values[i],now)})
+  }
+  setChannelFocus(f){if(!['stereo','mono','left','right'].includes(f))return;this.channelFocus=f;for(const t of this.tracks)this.applyFocus(t)}
   setMode(mode){
     if(mode==='split'&&this.mode==='stereo')this.selection.left=this.selection.right=this.selection.stereo;
     this.mode=mode;this.applyRoutes();
@@ -110,7 +121,7 @@ export class CompareEngine {
     }
   }
   newSource(t){
-    const s=this.ctx.createBufferSource();s.buffer=t.buffer;s.connect(t.direct);s.connect(t.mono);t.sources.add(s);
+    const s=this.ctx.createBufferSource();s.buffer=t.buffer;if(t.input)s.connect(t.input);else{s.connect(t.direct);s.connect(t.mono)}t.sources.add(s);
     s.onended=()=>{s.disconnect();t.sources.delete(s)};return s;
   }
   scheduleSegment(t,start,end,when){
