@@ -1,0 +1,6 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {sourceSchedule,timelineLength,routeTargets,dbGain} from '../engine.js';
+test('common clock uses identical offsets for identically trimmed sources',()=>{assert.deepEqual(sourceSchedule(3,0,30,8),{offset:3,when:8});assert.deepEqual(sourceSchedule(3,0,30,8),sourceSchedule(3,0,30,8))});
+test('positive offset skips leading sound; negative waits before start',()=>{assert.deepEqual(sourceSchedule(2,1,30,10),{offset:3,when:10});assert.deepEqual(sourceSchedule(2,-4,30,10),{offset:0,when:12});assert.equal(sourceSchedule(30,0,30,10),null)});
+test('timeline incorporates signed offsets',()=>assert.equal(timelineLength([{buffer:{duration:10},offset:2},{buffer:{duration:12},offset:-3}]),15));
+test('stereo listening changes gains only',()=>{const s={stereo:'a',left:'a',right:'b'};assert.deepEqual(routeTargets('a',s,'stereo'),[1,0,0]);assert.deepEqual(routeTargets('b',s,'stereo'),[0,0,0]);s.stereo='b';assert.deepEqual(routeTargets('b',s,'stereo'),[1,0,0])});
+test('split routes each track independently, same source allowed in both ears',()=>{const s={stereo:'a',left:'a',right:'b'};assert.deepEqual(routeTargets('a',s,'split'),[0,1,0]);assert.deepEqual(routeTargets('b',s,'split'),[0,0,1]);s.right='a';assert.deepEqual(routeTargets('a',s,'split',-6),[0,dbGain(-6),dbGain(-6)])});

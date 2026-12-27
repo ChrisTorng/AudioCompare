@@ -1,0 +1,55 @@
+{
+  "title": "La campanella – ChrisTorng, 2026-04-28",
+  "markers": [
+    {
+      "time": 0,
+      "label": "Opening"
+    },
+    {
+      "time": 10,
+      "label": "Ending"
+    },
+    {
+      "time": 20,
+      "label": "Strongest"
+    }
+  ],
+  "tracks": [
+    {
+      "file": "01-original.flac",
+      "label": "Original"
+    },
+    {
+      "file": "02-highpass.flac",
+      "label": "High-pass 35 Hz"
+    },
+    {
+      "file": "03-fft.flac",
+      "label": "FFT"
+    },
+    {
+      "file": "04-wavelet.flac",
+      "label": "Wavelet"
+    },
+    {
+      "file": "05-wiener.flac",
+      "label": "Wiener"
+    },
+    {
+      "file": "06-demucs6-piano.flac",
+      "label": "Demucs 6-stem piano"
+    },
+    {
+      "file": "07-demucs6-piano-hybrid.flac",
+      "label": "Demucs 70% piano + 30% original"
+    },
+    {
+      "file": "08-demucs4-vocal-reduce.flac",
+      "label": "Demucs vocal reduction"
+    },
+    {
+      "file": "09-profile-wiener.flac",
+      "label": "Noise-profile Wiener"
+    }
+  ]
+}
