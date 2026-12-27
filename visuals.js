@@ -25,12 +25,12 @@ export function peakAt(track,start,end){
   return v*dbGain(track.db);
 }
 export function waveBands(actual,reference){return {common:Math.min(actual,reference),added:Math.max(0,actual-reference),reduced:Math.max(0,reference-actual)}}
-export function drawWave(canvas,t,reference,duration,position,start=0,end=duration,markers=[]){
+export function drawWave(canvas,t,reference,duration,position,start=0,end=duration,markers=[],differenceOnly=false){
   if(!canvas||!t)return;
   const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;if(!w||!h||end<=start)return;
   const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
   if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph}
-  const key=[pw,ph,start,end,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db,canvas.id==='detail-wave'?t.detailWindow?.key:'',canvas.id==='detail-wave'?reference?.detailWindow?.key:'',canvas.id==='detail-wave'?t.focus:'',canvas.id==='detail-wave'?reference?.focus:'',markers.map(m=>m.time+':'+m.end).join(',')].join('|');
+  const key=[pw,ph,start,end,differenceOnly,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db,canvas.id==='detail-wave'?t.detailWindow?.key:'',canvas.id==='detail-wave'?reference?.detailWindow?.key:'',canvas.id==='detail-wave'?t.focus:'',canvas.id==='detail-wave'?reference?.focus:'',markers.map(m=>m.time+':'+m.end).join(',')].join('|');
   if(canvas._waveKey!==key){
     const bg=document.createElement('canvas');bg.width=pw;bg.height=ph;
     const g=bg.getContext('2d');g.fillStyle=BG;g.fillRect(0,0,pw,ph);
@@ -38,11 +38,18 @@ export function drawWave(canvas,t,reference,duration,position,start=0,end=durati
       const from=start+i/pw*(end-start),to=start+(i+1)/pw*(end-start);
       const a=peakAt(t,from,to),b=reference?peakAt(reference,from,to):a;
       const bands=waveBands(a,b);
-      const base=Math.min(ph,bands.common*(ph-1)),top=Math.min(ph,Math.max(a,b)*(ph-1));
-      g.fillStyle=COMMON;g.fillRect(i,ph-base,1,base);
-      if(top>base){g.fillStyle=bands.added>0?POS:NEG;g.fillRect(i,ph-top,1,top-base)}
+      if(differenceOnly){
+        const mid=Math.floor(ph/2),scale=Math.max(0,mid-1);
+        const added=Math.min(scale,bands.added*scale),removed=Math.min(ph-mid-1,bands.reduced*scale);
+        if(added>0){g.fillStyle=POS;g.fillRect(i,mid-added,1,added)}
+        if(removed>0){g.fillStyle=NEG;g.fillRect(i,mid+1,1,removed)}
+      }else{
+        const base=Math.min(ph,bands.common*(ph-1)),top=Math.min(ph,Math.max(a,b)*(ph-1));
+        g.fillStyle=COMMON;g.fillRect(i,ph-base,1,base);
+        if(top>base){g.fillStyle=bands.added>0?POS:NEG;g.fillRect(i,ph-top,1,top-base)}
+      }
     }
-    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);for(const m of markers){if(m.time>start&&m.time<end){g.fillStyle='#8ecee3';g.fillRect(Math.round((m.time-start)/(end-start)*pw),0,Math.max(1,2*dpr),ph)}if(m.end>start&&m.end<end&&!markers.some(x=>Math.abs(x.time-m.end)<.001)){g.fillStyle='#8ecee380';g.fillRect(Math.round((m.end-start)/(end-start)*pw),0,Math.max(1,dpr),ph)}}canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
+    g.fillStyle='#46515f';g.fillRect(0,differenceOnly?Math.floor(ph/2):ph-1,pw,1);for(const m of markers){if(m.time>start&&m.time<end){g.fillStyle='#8ecee3';g.fillRect(Math.round((m.time-start)/(end-start)*pw),0,Math.max(1,2*dpr),ph)}if(m.end>start&&m.end<end&&!markers.some(x=>Math.abs(x.time-m.end)<.001)){g.fillStyle='#8ecee380';g.fillRect(Math.round((m.end-start)/(end-start)*pw),0,Math.max(1,dpr),ph)}}canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
   }
   const x=Math.round(clamp((position-start)/(end-start),0,1)*(pw-1));if(canvas._cursor===x)return;
   const g=canvas.getContext('2d');g.drawImage(canvas._waveBg,0,0);g.fillStyle='#75e5d4';g.fillRect(x,0,Math.max(1,dpr),ph);canvas._cursor=x;
@@ -72,6 +79,9 @@ function fftAt(track,time,re,im){
  }}
 }
 const mel=hz=>2595*Math.log10(1+hz/700),hz=m=>700*(10**(m/2595)-1);
+// Fraction measured upward from bottom, matching the actual mel frequency bins.
+export const melFraction=(frequency,maxHz=20000)=>clamp(mel(frequency)/mel(maxHz),0,1);
+export const melFrequency=(fraction,maxHz=20000)=>hz(mel(maxHz)*clamp(fraction,0,1));
 function bands(sr){
  const max=mel(Math.min(20000,sr/2)),edges=Array.from({length:H+1},(_,i)=>Math.round(hz(max*i/H)*N/sr));
  return edges.slice(0,-1).map((a,i)=>[clamp(a,0,N/2-1),clamp(Math.max(a+1,edges[i+1]),1,N/2)])

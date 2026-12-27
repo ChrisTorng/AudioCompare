@@ -33,3 +33,12 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=e=>{
  try{const result=e.data.channels.map(({actual,reference})=>splitResidual(actual,reference));
  self.postMessage(result,result.flatMap(x=>[x.added.buffer,x.reduced.buffer]))}catch(err){self.postMessage({error:err.message})}
 };
+
+// Build an aligned, level-adjusted channel for exact residual measurement and STFT partition.
+export function alignedChannel(t,start,frames,channel,mono,rate,focus='stereo'){
+ const out=new Float32Array(frames),b=t.buffer,g=10**(t.db/20),left=b.getChannelData(0),right=b.numberOfChannels>1?b.getChannelData(1):left;
+ if(focus==='left'||focus==='right'){channel=focus==='left'?0:1;mono=false}else if(focus==='mono')mono=true;
+ const data=channel===0?left:right,base=(start+t.offset)*b.sampleRate,ratio=b.sampleRate/rate;
+ for(let i=0;i<frames;i++){const at=base+i*ratio,k=Math.floor(at),z=at-k;if(k>=0&&k<data.length){const x=mono?(left[k]+right[k])*.5:data[k],y=mono?((left[k+1]||0)+(right[k+1]||0))*.5:(data[k+1]||0);out[i]=(x*(1-z)+y*z)*g}}
+ return out;
+}

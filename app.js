@@ -1,13 +1,15 @@
-import {CompareEngine,clamp} from './engine.js';
-import {StreamCompareEngine} from './stream-engine.js';
+import {CompareEngine,clamp,normalizedGain,interpolateGain} from './engine.js';
+import {StreamCompareEngine,RATE} from './stream-engine.js';
+import {alignedChannel} from './difference.js';
 import {collectionManifest,remoteTrack} from './collection.js';
-import {makePeaks,drawWave,spectrogram,paintSpec} from './visuals.js';
+import {makePeaks,drawWave,spectrogram,paintSpec,melFraction,melFrequency} from './visuals.js';
 const $=id=>document.getElementById(id);
 const Context=window.AudioContext||window.webkitAudioContext;
 const ctx=new Context();let engine=new CompareEngine(ctx);
 const tracks=$('tracks'), seek=$('seek'); let counter=0,busy=false,markers=[],dragging=false;
 let referenceId=null, detailKey='', detailVersion=0, loopDrag=null, detailPair=[],showHidden=false,winnerId=null;
 let differenceWorker=null,differenceKey='',differenceCache=null,differencePending=false;
+let gainKey='',gainPeak=null,gainPending=false,gainVersion=0;
 let memory=0;const MEMORY_LIMIT=900*1024*1024;
 const labels=['Original','High-pass filter','FFT denoise','Wavelet denoise','Wiener denoise','Demucs 6-stem piano','Demucs hybrid 70% piano','Demucs vocal reduction','Noise-profile Wiener'];
 const fmt=t=>{const cs=Math.round(Math.max(0,t)*100);return Math.floor(cs/6000)+':'+Math.floor(cs%6000/100).toString().padStart(2,'0')+'.'+(cs%100).toString().padStart(2,'0')};
@@ -22,7 +24,7 @@ function activeTracks(){
  const l=getMeta(a.left),r=getMeta(a.right);
  return l&&r&&l.id!==r.id?[l,r]:[l||r].filter(Boolean);
 }
-function draw(t){if(t.row.hidden)return;const ref=refTrack();drawWave(t.canvas,t,ref===t?null:ref,engine.duration,engine.time,0,engine.duration,markers)}
+function draw(t){if(t.row.hidden)return;const ref=refTrack();drawWave(t.canvas,t,ref===t?null:ref,engine.duration,engine.time,0,engine.duration,markers,$('wave-difference').checked)}
 function updateReference(){
  const pick=$('reference'),ids=engine.tracks.map(t=>t.id).join(',');
  if(pick.dataset.ids!==ids){
@@ -88,13 +90,9 @@ $('mark-out').onclick=()=>{const [a]=engine.range;applyRange(a,Math.max(engine.t
 $('reference').onchange=e=>{referenceId=e.target.value;sync()};
 $('difference').onchange=e=>{engine.setDifference(e.target.checked?refTrack()?.id:null);sync()};
 $('difference-part').onchange=()=>sync();
-function alignedChannel(t,start,frames,channel,mono){
- const out=new Float32Array(frames),b=t.buffer,g=10**(t.db/20),left=b.getChannelData(0),right=b.numberOfChannels>1?b.getChannelData(1):left;
- const focus=engine.channelFocus;if(focus==='left'||focus==='right'){channel=focus==='left'?0:1;mono=false}else if(focus==='mono')mono=true;
- const data=channel===0?left:right,base=(start+t.offset)*b.sampleRate,ratio=b.sampleRate/ctx.sampleRate;
- for(let i=0;i<frames;i++){const at=base+i*ratio,k=Math.floor(at),z=at-k;if(k>=0&&k<data.length){const x=mono?(left[k]+right[k])*.5:data[k],y=mono?((left[k+1]||0)+(right[k+1]||0))*.5:(data[k+1]||0);out[i]=(x*(1-z)+y*z)*g}}
- return out;
-}
+$('wave-difference').onchange=()=>{sync();engine.tracks.forEach(draw);drawDetail()};
+$('difference-gain').oninput=()=>syncDifferenceGain();
+$('difference-normalize').onclick=()=>{$('difference-gain').value=$('difference-gain').value==='100'?'0':'100';syncDifferenceGain()};
 function clearMonitor(){if(differenceWorker){differenceWorker.terminate();differenceWorker=null}differencePending=false;engine.setMonitor();differenceKey='';differenceCache=null}
 function syncDifference(){
  const enabled=$('difference').checked,part=$('difference-part').value,ref=refTrack(),msg=$('difference-state');
@@ -105,7 +103,7 @@ function syncDifference(){
  if(pair.some(t=>!t))return;
  if(end-start>(engine instanceof StreamCompareEngine?15:120)||(end-start)*ctx.sampleRate*32+memory>MEMORY_LIMIT){clearMonitor();msg.textContent='Choose a shorter loop; hearing exact residual.';return}
  const key=[start,end,split,engine.channelFocus,ref.id,ref.offset,ref.db,...pair.flatMap(t=>[t.id,t.offset,t.db])].join('|');
- const install=(value)=>{const b=ctx.createBuffer(2,value[0].added.length,ctx.sampleRate);for(let i=0;i<2;i++)b.copyToChannel(value[i][part],i);engine.setMonitor(b,-start);msg.textContent='Approx. '+(part==='added'?'added':'removed')+' component'};
+ const install=(value)=>{const b=ctx.createBuffer(2,value[0].added.length,ctx.sampleRate);for(let i=0;i<2;i++)b.copyToChannel(value[i][part],i);engine.setMonitor(b,-start);msg.textContent='Approx. '+(part==='added'?'added':'removed')+' component';syncDifferenceGain()};
  if(key===differenceKey){if(differenceCache&&!differencePending&&differenceCache.part!==part){differenceCache.part=part;install(differenceCache.result)}return}
  clearMonitor();differenceKey=key;differencePending=true;msg.textContent='Analyzing; hearing exact residual...';
  const frames=Math.round((end-start)*ctx.sampleRate);
@@ -113,29 +111,90 @@ function syncDifference(){
  void (async()=>{try{
  const view=async t=>t.virtual?{...t,buffer:await engine.window(t,start,end),offset:-start}:t;
  const [p0,p1,reference]=await Promise.all([view(pair[0]),view(pair[1]),view(ref)]);if(key!==differenceKey||!differencePending)return;
- const channels=[p0,p1].map((t,i)=>({actual:alignedChannel(t,start,frames,i,split),reference:alignedChannel(reference,start,frames,i,split)}));
+ const channels=[p0,p1].map((t,i)=>({actual:alignedChannel(t,start,frames,i,split,ctx.sampleRate,engine.channelFocus),reference:alignedChannel(reference,start,frames,i,split,ctx.sampleRate,engine.channelFocus)}));
  const worker=new Worker('./difference.js',{type:'module'});differenceWorker=worker;
  worker.onmessage=e=>{if(worker!==differenceWorker)return;worker.terminate();differenceWorker=null;differencePending=false;
- if(e.data.error){msg.textContent='Component unavailable; hearing exact residual.';return}
+ if(e.data.error){msg.textContent='Component unavailable; hearing exact residual.';syncDifferenceGain();return}
  differenceCache={result:e.data,part:null};syncDifference()};
- worker.onerror=()=>{if(worker===differenceWorker){worker.terminate();differenceWorker=null;differencePending=false;msg.textContent='Component unavailable; hearing exact residual.'}};
+ worker.onerror=()=>{if(worker===differenceWorker){worker.terminate();differenceWorker=null;differencePending=false;msg.textContent='Component unavailable; hearing exact residual.';syncDifferenceGain()}};
  worker.postMessage({channels},channels.flatMap(x=>[x.actual.buffer,x.reference.buffer]));
  }catch(e){if(key===differenceKey){differencePending=false;msg.textContent='Component unavailable; hearing exact residual.'}}})();
 }
+
+function resetDifferenceGain(){
+ gainVersion++;gainKey='';gainPeak=null;gainPending=false;engine.setDifferenceGain(1);
+}
+function syncDifferenceGain(){
+ const control=$('difference-gain'),button=$('difference-normalize'),out=$('difference-gain-state'),ref=refTrack();
+ const enabled=$('difference').checked&&!!ref,fraction=Number(control.value)/100;
+ control.disabled=button.disabled=!enabled;button.textContent=fraction===1?'Reset gain':'Normalize';
+ if(!enabled){resetDifferenceGain();out.textContent='0 dB';return}
+ const [start,end]=engine.loopEnabled?engine.range:[0,engine.duration],s=engine.selection,split=engine.mode==='split',pair=split?[getMeta(s.left),getMeta(s.right)]:[getMeta(s.stereo),getMeta(s.stereo)];
+ if(pair.some(t=>!t)||end<=start){resetDifferenceGain();out.textContent='0 dB';return}
+ if(differencePending&&$('difference-part').value!=='exact'){resetDifferenceGain();out.textContent=fraction?'Waiting for component…':'0 dB';return}
+ const component=engine.monitor?$('difference-part').value:'exact',key=[start,end,split,engine.channelFocus,component,ref.id,ref.offset,ref.db,...pair.flatMap(t=>[t.id,t.offset,t.db])].join('|');
+ if(key!==gainKey){resetDifferenceGain();gainKey=key}
+ if(!fraction){if(gainPending){resetDifferenceGain();gainKey=key}engine.setDifferenceGain(1);out.textContent='0 dB';return}
+ const render=()=>{
+  if(gainPeak===null)return;
+  const factor=interpolateGain(normalizedGain(gainPeak),Number(control.value)/100);
+  engine.setDifferenceGain(factor);
+  if(gainPeak<=1e-8){out.textContent='Silent residual';return}
+  const db=20*Math.log10(factor);out.textContent=(db>=0?'+':'')+db.toFixed(1)+' dB'+(Number(control.value)===100?' · normalized':'');
+ };
+ if(gainPeak!==null){render();return}if(gainPending)return;
+ const owner=engine,version=++gainVersion;gainPending=true;engine.setDifferenceGain(1);out.textContent='Measuring peak…';
+ const valid=()=>owner===engine&&version===gainVersion&&gainKey===key;
+ void(async()=>{try{
+  let peak=0;
+  if(owner.monitor){
+   const b=owner.monitor.buffer;
+   for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let i=0;i<d.length;i++)peak=Math.max(peak,Math.abs(d[i]))}
+  }else{
+   // Measure only the audible tracks, in bounded blocks. Avoid loading a full PCM collection.
+   const rate=owner instanceof StreamCompareEngine?RATE:ctx.sampleRate;
+   const view=async(t,a,b)=>t.virtual?{...t,buffer:await owner.window(t,a,b),offset:-a}:t;
+   const frameCount=Math.round((end-start)*rate),block=10*rate;
+   for(let from=0;from<frameCount;from+=block){
+    if(!valid())return;
+    const frames=Math.min(block,frameCount-from),a=start+from/rate,b=a+frames/rate;
+    const unique=[...new Set([...pair,ref])],views=await Promise.all(unique.map(t=>view(t,a,b)));
+    if(!valid())return;const at=t=>views[unique.indexOf(t)];
+    for(let channel=0;channel<2;channel++){
+     if(pair[channel]===ref)continue;
+     const actual=alignedChannel(at(pair[channel]),a,frames,channel,split,rate,owner.channelFocus),reference=alignedChannel(at(ref),a,frames,channel,split,rate,owner.channelFocus);
+     for(let i=0;i<frames;i++)peak=Math.max(peak,Math.abs(actual[i]-reference[i]));
+    }
+    if(!valid())return;out.textContent='Peak '+Math.round(100*(from+frames)/Math.max(1,frameCount))+'%';
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }
+  await new Promise(resolve=>setTimeout(resolve,40)); // Allow selection/focus gain ramps to settle before boosting.
+  if(valid()){gainPeak=peak;gainPending=false;render()}
+ }catch(e){if(valid()){gainPending=false;engine.setDifferenceGain(1);out.textContent='Peak unavailable';out.title=e.message}}})();
+}
+
 $('show-hidden').onclick=()=>{showHidden=!showHidden;sync()};
-function specCard(label,kind){
+function specCard(label,kind,maxHz=20000){
  const container=document.createElement('div');container.className='spec-card';container.dataset.kind=kind;
  const title=document.createElement('div');title.className='spec-label';title.textContent=label;
  const wrap=document.createElement('div');wrap.className='spec-wrap';
  const cv=document.createElement('canvas');cv.className='spectrogram';cv.setAttribute('aria-label',label);
  const cursor=document.createElement('i');cursor.className='spec-cursor';wrap.append(cv,cursor);
- const timeLabels=document.createElement('div');timeLabels.className='spec-time';timeLabels.textContent='20 kHz ↑     ·     0 Hz ↓';
+ const axis=document.createElement('div');axis.className='spec-axis';
+ for(const f of [maxHz,12000,8000,4000,2000,1000,0].filter((f,i,all)=>f<=maxHz&&all.indexOf(f)===i)){
+  const tick=document.createElement('span');tick.style.top=(100*(1-melFraction(f,maxHz)))+'%';tick.textContent=f>=1000?(f/1000).toFixed(f%1000?1:0)+'k':f+' Hz';axis.append(tick)
+ }
+ const tooltip=document.createElement('span');tooltip.className='spec-tooltip';tooltip.hidden=true;wrap.append(tooltip);
+ wrap.onpointermove=e=>{const r=wrap.getBoundingClientRect();tooltip.textContent=Math.round(melFrequency(1-clamp((e.clientY-r.top)/r.height,0,1),maxHz)).toLocaleString()+' Hz';tooltip.hidden=false};
+ wrap.onpointerleave=()=>tooltip.hidden=true;
+ const axisRow=document.createElement('div');axisRow.className='spec-axis-row';axisRow.append(wrap,axis);
  wrap.onclick=e=>{const r=wrap.getBoundingClientRect();const [a,b]=engine.range;engine.seek(a+(e.clientX-r.left)/r.width*(b-a));sync()};
- container.append(title,wrap,timeLabels);$('spec-grid').append(container);return cv;
+ container.append(title,axisRow);$('spec-grid').append(container);return cv;
 }
 async function refreshDetail(){
  const list=activeTracks(),dur=engine.duration,[start,end]=engine.range;
- const ref=refTrack(),compareRef=$('difference').checked&&list.length===1&&ref&&list[0]!==ref;if(compareRef)list.push(ref);
+ const ref=refTrack(),compareRef=($('difference').checked||$('wave-difference').checked)&&list.length===1&&ref&&list[0]!==ref;if(compareRef)list.push(ref);
  const key=[start,end,dur,compareRef,engine.channelFocus,...list.flatMap(t=>[t.id,t.offset,t.db])].join('|');
  if(key===detailKey)return;detailKey=key;const version=++detailVersion;detailPair=list;
  $('detail').hidden=!list.length;$('spec-grid').replaceChildren();
@@ -144,9 +203,10 @@ async function refreshDetail(){
  $('detail-range').textContent=fmt(start)+' – '+fmt(end);$('detail-title').textContent=two?(compareRef?'Selected: '+list[0].label+' | Reference: '+list[1].label:'L: '+list[0].label+'   |   R: '+list[1].label):list[0].label;
  $('detail-legend').hidden=!two;$('detail-legend').innerHTML=compareRef?'<i class="color added"></i> selected louder <i class="color reduced"></i> reference louder':'<i class="color added"></i> L louder <i class="color reduced"></i> R louder';
  $('spec-grid').classList.toggle('three',two);
- const first=specCard(two?(compareRef?'Selected · ':'L · ')+list[0].label:'Spectrum · '+list[0].label,'left');
- const second=two?specCard((compareRef?'Reference · ':'R · ')+list[1].label,'right'):null;
- const delta=two?specCard(compareRef?'Difference · selected minus reference':'Difference · L minus R','difference'):null;
+ const maxHz=Math.min(20000,list[0]?.virtual?RATE/2:list[0]?.buffer.sampleRate/2||20000);
+ const first=specCard(two?(compareRef?'Selected · ':'L · ')+list[0].label:'Spectrum · '+list[0].label,'left',maxHz);
+ const second=two?specCard((compareRef?'Reference · ':'R · ')+list[1].label,'right',maxHz):null;
+ const delta=two?specCard(compareRef?'Difference · selected minus reference':'Difference · L minus R','difference',maxHz):null;
  $('spec-status').textContent='Analyzing spectrum…';
  try{
    const valid=()=>version===detailVersion;
@@ -157,7 +217,7 @@ async function refreshDetail(){
 }
 function drawDetail(){
  if(!detailPair.length)return;
- const [a,b]=engine.range;drawWave($('detail-wave'),detailPair[0],detailPair[1]||null,engine.duration,engine.time,a,b,markers);
+ const [a,b]=engine.range;drawWave($('detail-wave'),detailPair[0],detailPair[1]||null,engine.duration,engine.time,a,b,markers,$('wave-difference').checked);
  const pct=100*clamp((engine.time-a)/(b-a||1),0,1);
  $('spec-grid').querySelectorAll('.spec-cursor').forEach(c=>c.style.left=pct+'%');
 }
@@ -182,7 +242,9 @@ function sync(){
   row.querySelector('.left').setAttribute('aria-pressed',l&&engine.mode==='split');
   row.querySelector('.right').setAttribute('aria-pressed',r&&engine.mode==='split');
  });
- updateReference();note();syncLoop();refreshDetail();syncDifference();if(engine.streamError)status('Playback paused: '+engine.streamError);else if(engine.loading)$('now').textContent+=' · loading synchronized audio…';
+ document.querySelector('main').classList.toggle('signed-waveforms',$('wave-difference').checked);
+ $('wave-legend').innerHTML=$('wave-difference').checked?'<i class="color added"></i> + louder · 0 · <i class="color reduced"></i> − quieter vs reference (peak envelope)':'<i class="color common"></i> common <i class="color added"></i> added <i class="color reduced"></i> reduced vs reference';
+ updateReference();note();syncLoop();refreshDetail();syncDifference();syncDifferenceGain();if(engine.streamError)status('Playback paused: '+engine.streamError);else if(engine.loading)$('now').textContent+=' · loading synchronized audio…';
 }
 function choose(id,role='stereo'){
  if(getMeta(id)?.excluded)return;
@@ -192,7 +254,7 @@ function choose(id,role='stereo'){
 }
 function exclude(t){
  if(!t.excluded&&engine.tracks.filter(x=>!x.excluded).length<=1)return;
- t.excluded=!t.excluded;
+ engine.setDifferenceGain(1);t.excluded=!t.excluded;
  if(t.excluded){const next=engine.tracks.find(x=>!x.excluded);for(const role of ['stereo','left','right'])if(engine.selection[role]===t.id)engine.selection[role]=next.id;if(winnerId===t.id)winnerId=null;engine.applyRoutes();}sync();
 }
 function addRow(t,fileName,label){
@@ -230,7 +292,7 @@ function admit(buffer,name,label,offset=0,db=0){
 }
 const mediaPattern=/\.(wav|flac|mp3|m4a|aac|opus|ogg|oga|aiff?|wma|mp4|mkv|mov|avi|webm|m4v|mts|m2ts)$/i;
 function sortMedia(list){return list.filter(f=>mediaPattern.test(f.name)||/^(audio|video)\//.test(f.type)).sort((a,b)=>(a.webkitRelativePath||a.name).localeCompare(b.webkitRelativePath||b.name,undefined,{numeric:true,sensitivity:'base'}))}
-function clearAll(){clearMonitor();if(engine instanceof StreamCompareEngine)engine.onChange=()=>{};engine.pause();for(const t of [...engine.tracks])engine.remove(t.id);if(engine instanceof StreamCompareEngine){engine.master.disconnect();engine=new CompareEngine(ctx);engine.setChannelFocus($('channel-focus').value);engine.master.gain.value=Number($('volume').value)/100}tracks.replaceChildren();memory=0;referenceId=null;winnerId=null;showHidden=false;$('difference').checked=false;$('difference-part').value='exact';engine.setDifference(null);engine.setLoop(true,0,null);setMarkers([]);$('demo').disabled=false;status('No tracks loaded.');sync()}
+function clearAll(){resetDifferenceGain();$('difference-gain').value=0;clearMonitor();if(engine instanceof StreamCompareEngine)engine.onChange=()=>{};engine.pause();for(const t of [...engine.tracks])engine.remove(t.id);if(engine instanceof StreamCompareEngine){engine.master.disconnect();engine=new CompareEngine(ctx);engine.setChannelFocus($('channel-focus').value);engine.master.gain.value=Number($('volume').value)/100}tracks.replaceChildren();memory=0;referenceId=null;winnerId=null;showHidden=false;$('difference').checked=false;$('difference-part').value='exact';engine.setDifference(null);engine.setLoop(true,0,null);setMarkers([]);$('demo').disabled=false;status('No tracks loaded.');sync()}
 async function loadFolder(files){
  if(busy)return;const list=sortMedia(files);if(!list.length){status('No supported audio or video files in this folder.');return}
  busy=true;sync();const meta=files.find(f=>f.name.toLowerCase()==='manifest.json');let manifest=null;
@@ -292,5 +354,8 @@ window.addEventListener('keydown',e=>{
  else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();engine.seek(engine.time+(e.key==='ArrowLeft'?-2:2));sync()}
  else if(e.key.toLowerCase()==='s'){engine.swap();sync()}
 });
+// Scroll keyboard focus and programmatic track positioning below the pinned monitor.
+const dock=document.querySelector('.monitor-dock');const updateScrollPadding=()=>{const r=getComputedStyle(dock).display==='contents'?$('detail').getBoundingClientRect():dock.getBoundingClientRect();document.documentElement.style.scrollPaddingTop=Math.min(r.height,innerHeight*.8)+'px'};
+if(typeof ResizeObserver!=='undefined'){const ro=new ResizeObserver(updateScrollPadding);ro.observe($('detail'));ro.observe(dock);ro.observe($('difference-gain'))}window.addEventListener('resize',updateScrollPadding);
 let lastDraw=0;function frame(ts){if(engine.tick())sync();if(engine.playing&&!dragging){seek.value=engine.time;$('time').textContent=fmt(engine.time)+' / '+fmt(engine.duration)}if(ts-lastDraw>50){engine.tracks.forEach(draw);const ref=refTrack();if(ref)drawWave($('loop-wave'),ref,null,engine.duration,engine.time,0,engine.duration,markers);drawDetail();lastDraw=ts}requestAnimationFrame(frame)}requestAnimationFrame(frame);
 const params=new URLSearchParams(location.search),focus=params.get('channel');if(['stereo','mono','left','right'].includes(focus)){$('channel-focus').value=focus;engine.setChannelFocus(focus)}sync();if(params.get('collection')==='1')loadCollection();else loadDemo();

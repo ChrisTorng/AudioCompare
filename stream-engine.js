@@ -86,18 +86,18 @@ export class StreamCompareEngine extends CompareEngine{
   if((this.playing||this.loading)&&(this.loopEnabled||p<this.duration))this.restart(p);else{this.pause();this.position=p}
  }
  setLoop(enabled,start=this.loopStart,end=this.loopEnd,goStart=false){
-  const p=this.time,was=this.playing||this.loading;this.loopEnabled=enabled;
+  this.setDifferenceGain(1);const p=this.time,was=this.playing||this.loading;this.loopEnabled=enabled;
   [this.loopStart,this.loopEnd]=normalizeRange(start,end??this.duration,this.duration);if(end===null)this.loopEnd=null;
   const [a,b]=this.range,next=enabled&&(goStart||p<a||p>=b)?a:clamp(p,0,this.duration);
   if(was)this.restart(next);else this.position=next;
  }
  setMonitor(buffer=null,offset=0){
   if(!buffer&&!this.monitor)return;
-  const playing=this.playing||this.loading,position=this.time;this.stopSources();
+  this.setDifferenceGain(1);const playing=this.playing||this.loading,position=this.time;this.stopSources();
   if(this.monitor){this.monitor.direct.disconnect();this.monitor.mono.disconnect();this.monitor=null}
-  if(buffer){const direct=this.ctx.createGain(),mono=this.ctx.createGain();direct.connect(this.master);this.monitor={buffer,offset,direct,mono,sources:new Set()}}
+  if(buffer){const direct=this.ctx.createGain(),mono=this.ctx.createGain();direct.connect(this.differenceBus);this.monitor={buffer,offset,direct,mono,sources:new Set()}}
   if(playing)this.restart(position);else this.applyRoutes(0);
  }
- setOffset(id,offset){const t=this.tracks.find(x=>x.id===id);if(!t)return;const p=this.time;t.offset=clamp(offset,-60,60);t.windows?.clear();t.detailWindow=null;if(this.playing||this.loading)this.restart(p);else this.position=clamp(p,0,this.duration)}
+ setOffset(id,offset){const t=this.tracks.find(x=>x.id===id);if(!t)return;this.setDifferenceGain(1);const p=this.time;t.offset=clamp(offset,-60,60);t.windows?.clear();t.detailWindow=null;if(this.playing||this.loading)this.restart(p);else this.position=clamp(p,0,this.duration)}
  remove(id){const pending=this.loading,p=this.time;super.remove(id);if(pending&&this.tracks.length)this.restart(p)}
 }

@@ -31,3 +31,45 @@ test('stream blocks wrap at exact loop endpoints and do not skip final short blo
  assert.deepEqual(nextBlock(24,25,true,2,10),{start:24,stop:25,next:2});
  assert.deepEqual(nextBlock(24,25,false,0,10),{start:24,stop:25,next:null});
 });
+
+import {normalizedGain,interpolateGain} from '../engine.js';
+import {melFraction,melFrequency} from '../visuals.js';
+test('residual gain reaches -1dBFS, does not amplify silence or overload',()=>{
+ const target=dbGain(-1),p=.014;
+ assert.ok(Math.abs(p*normalizedGain(p)-target)<1e-10);
+ assert.equal(interpolateGain(normalizedGain(p),0),1);
+ assert.ok(interpolateGain(normalizedGain(p),.5)<normalizedGain(p));
+ assert.ok(2*interpolateGain(normalizedGain(2),.5)<=target);
+ assert.equal(normalizedGain(0),1);
+});
+test('mel frequency pointer and axis ticks use actual frequency mapping',()=>{
+ for(const f of [0,1000,2000,4000,8000,12000,20000])assert.ok(Math.abs(f-melFrequency(melFraction(f)))<1e-8);
+ assert.ok(melFraction(9000)>.77&&melFraction(9000)<.78);
+});
+
+import {alignedChannel} from '../difference.js';
+import {drawWave} from '../visuals.js';
+test('exact residual peak measurement uses aligned channel and shared source focus',()=>{
+ const l=Float32Array.of(.1,.2,.3,.4),r=Float32Array.of(.5,.6,.7,.8);
+ const x={db:0,offset:0,buffer:{sampleRate:4,numberOfChannels:2,getChannelData:i=>i===0?l:r}};
+ assert.deepEqual(alignedChannel(x,0,4,0,false,4),l);
+ assert.deepEqual(alignedChannel(x,0,4,0,true,4,'right'),r);
+ assert.ok(Math.abs(alignedChannel(x,0,4,0,true,4)[0]-.3)<1e-7);
+ assert.ok(Math.abs(alignedChannel({...x,offset:.25},0,1,0,false,4)[0]-.2)<1e-7);
+});
+test('signed peak graph paints no common envelope and puts positive above / negative below zero',()=>{
+ const originalWindow=globalThis.window,originalDocument=globalThis.document,commands=[];
+ const context=()=>({fillStyle:'',fillRect(x,y,w,h){commands.push({color:this.fillStyle,y,h})},drawImage(){}});
+ const mockCanvas=()=>({clientWidth:4,clientHeight:40,width:4,height:40,getContext:context});
+ globalThis.window={devicePixelRatio:1};globalThis.document={createElement:mockCanvas};
+ try{
+ const track=(id,peak)=>({id,virtual:true,logicalDuration:1,offset:0,db:0,peaks:Float32Array.of(peak)});
+ const ref=track('a',.5);
+ for(const [peak,color,above] of [[.75,'#f0a346',true],[.25,'#72b9ff',false],[.5,null,false]]){
+  commands.length=0;drawWave(mockCanvas(),track('b',peak),ref,1,0,0,1,[],true);
+  assert(!commands.some(x=>x.color==='#e3e8ed'));
+  if(color){const c=commands.filter(x=>x.color===color);assert.equal(c.length,4);assert(c.every(x=>above?x.y+x.h<=20:x.y>=20))}
+  else assert(!commands.some(x=>['#f0a346','#72b9ff'].includes(x.color)));
+ }
+ }finally{globalThis.window=originalWindow;globalThis.document=originalDocument}
+});

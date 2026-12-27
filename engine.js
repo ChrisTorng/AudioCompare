@@ -2,6 +2,9 @@
 // segments for recordings with a silent gap or a shorter aligned time range.
 export const clamp = (v,lo,hi) => Math.min(hi,Math.max(lo,v));
 export const dbGain = db => Math.pow(10, db/20);
+// -1 dBFS peak headroom; silence remains silent. Never normalize past the measured peak.
+export const normalizedGain = peak => Number.isFinite(peak)&&peak>1e-8 ? dbGain(-1)/peak : 1;
+export const interpolateGain = (maxGain, fraction) => maxGain<1?maxGain:maxGain**clamp(fraction,0,1);
 export function sourceSchedule(position, offset, length, when) {
   const p = position + offset;
   if (p >= length) return null;
@@ -35,6 +38,7 @@ export class CompareEngine {
     this.mode='stereo';this.channelFocus='stereo';this.differenceReference=null;this.monitor=null;this.selection={stereo:null,left:null,right:null};
     this.loopEnabled=true;this.loopStart=0;this.loopEnd=null;this.timer=null;this.partial=[];
     this.master=ctx.createGain();this.master.gain.value=.8;this.master.connect(ctx.destination);
+    this.differenceBus=ctx.createGain();this.differenceBus.connect(this.master);
   }
   get duration(){return timelineLength(this.tracks)}
   get range(){return normalizeRange(this.loopStart,this.loopEnd??this.duration,this.duration)}
@@ -52,19 +56,19 @@ export class CompareEngine {
     input.connect(stereoInput);stereoInput.connect(direct);input.connect(mixInput);mixInput.connect(focusBus);input.connect(splitter);splitter.connect(lInput,0);splitter.connect(rInput,1);lInput.connect(focusBus);rInput.connect(focusBus);focusBus.connect(mono);focusBus.connect(monoDirect);monoDirect.connect(direct);
     mono.channelCount=1;mono.channelCountMode='explicit';mono.channelInterpretation='speakers';
     const stereo=this.ctx.createChannelMerger(2);
-    direct.connect(this.master);mono.connect(left);mono.connect(right);
-    left.connect(stereo,0,0);right.connect(stereo,0,1);stereo.connect(this.master);
+    direct.connect(this.differenceBus);mono.connect(left);mono.connect(right);
+    left.connect(stereo,0,0);right.connect(stereo,0,1);stereo.connect(this.differenceBus);
     const t={id,buffer,offset,db,direct,mono,left,right,stereo,input,stereoInput,mixInput,lInput,rInput,focusBus,monoDirect,splitter,focus:this.channelFocus,sources:new Set()};
     this.applyFocus(t,0);
     for(const n of [direct,left,right])n.gain.value=0;
-    const p=this.time;this.tracks.push(t);
+    this.setDifferenceGain(1);const p=this.time;this.tracks.push(t);
     if(this.selection.stereo===null)this.selection={stereo:id,left:id,right:id};
     if(this.playing)this.restart(p);else this.applyRoutes(0);
     return t;
   }
   remove(id) {
     const t=this.tracks.find(t=>t.id===id);if(!t)return;
-    const was=this.playing,p=this.time;this.stopSources();
+    this.setDifferenceGain(1);const was=this.playing,p=this.time;this.stopSources();
     this.tracks=this.tracks.filter(x=>x!==t);if(this.differenceReference===id)this.differenceReference=null;
     for(const n of [t.direct,t.mono,t.left,t.right,t.stereo,t.input,t.stereoInput,t.mixInput,t.lInput,t.rInput,t.focusBus,t.monoDirect,t.splitter])n?.disconnect();
     for(const key of Object.keys(this.selection))if(this.selection[key]===id)this.selection[key]=this.tracks[0]?.id??null;
@@ -77,31 +81,34 @@ export class CompareEngine {
     const values=[f==='stereo'?1:0,['stereo','mono'].includes(f)?1:0,f==='left'?1:0,f==='right'?1:0,f==='stereo'?0:1];
     [t.stereoInput,t.mixInput,t.lInput,t.rInput,t.monoDirect].forEach((n,i)=>{if(!n)return;const p=n.gain,now=this.ctx.currentTime;p.cancelScheduledValues(now);if(ramp)p.setTargetAtTime(values[i],now,.003);else p.setValueAtTime(values[i],now)})
   }
-  setChannelFocus(f){if(!['stereo','mono','left','right'].includes(f))return;this.channelFocus=f;for(const t of this.tracks)this.applyFocus(t)}
+  setChannelFocus(f){if(!['stereo','mono','left','right'].includes(f))return;this.setDifferenceGain(1);this.channelFocus=f;for(const t of this.tracks)this.applyFocus(t)}
   setMode(mode){
+    if(mode!==this.mode)this.setDifferenceGain(1);
     if(mode==='split'&&this.mode==='stereo')this.selection.left=this.selection.right=this.selection.stereo;
     this.mode=mode;this.applyRoutes();
   }
   select(role,id){
     if(!this.tracks.some(t=>t.id===id))return;
+    this.setDifferenceGain(1);
     if(role==='stereo')this.selection={stereo:id,left:id,right:id};
     else this.selection[role]=id;
     this.applyRoutes();
   }
-  swap(){[this.selection.left,this.selection.right]=[this.selection.right,this.selection.left];this.applyRoutes()}
+  swap(){this.setDifferenceGain(1);[this.selection.left,this.selection.right]=[this.selection.right,this.selection.left];this.applyRoutes()}
   setMonitor(buffer=null,offset=0){
     if(!buffer&&!this.monitor)return;
-    const playing=this.playing,position=this.time;this.stopSources();
+    this.setDifferenceGain(1);const playing=this.playing,position=this.time;this.stopSources();
     if(this.monitor){this.monitor.direct.disconnect();this.monitor.mono.disconnect();this.monitor=null}
-    if(buffer){const direct=this.ctx.createGain(),mono=this.ctx.createGain();direct.connect(this.master);this.monitor={buffer,offset,direct,mono,sources:new Set()}}
+    if(buffer){const direct=this.ctx.createGain(),mono=this.ctx.createGain();direct.connect(this.differenceBus);this.monitor={buffer,offset,direct,mono,sources:new Set()}}
     if(playing)this.restart(position);else this.applyRoutes(0);
   }
-  setDifference(referenceId=null){this.differenceReference=this.tracks.some(t=>t.id===referenceId)?referenceId:null;this.applyRoutes()}
+  setDifference(referenceId=null){this.setDifferenceGain(1);this.differenceReference=this.tracks.some(t=>t.id===referenceId)?referenceId:null;this.applyRoutes()}
+  setDifferenceGain(g=1){const p=this.differenceBus.gain;const now=this.ctx.currentTime;p.cancelScheduledValues(now);p.setValueAtTime(g,now)}
   setVolume(v){this.master.gain.setTargetAtTime(clamp(v,0,1),this.ctx.currentTime,.006)}
-  setLevel(id,db){const t=this.tracks.find(t=>t.id===id);if(t){t.db=clamp(db,-24,12);this.applyRoutes()}}
-  setOffset(id,offset){const t=this.tracks.find(t=>t.id===id);if(!t)return;const p=this.time;t.offset=clamp(offset,-60,60);if(this.playing)this.restart(p);else this.position=clamp(p,0,this.duration)}
+  setLevel(id,db){const t=this.tracks.find(t=>t.id===id);if(t){this.setDifferenceGain(1);t.db=clamp(db,-24,12);this.applyRoutes()}}
+  setOffset(id,offset){const t=this.tracks.find(t=>t.id===id);if(!t)return;this.setDifferenceGain(1);const p=this.time;t.offset=clamp(offset,-60,60);if(this.playing)this.restart(p);else this.position=clamp(p,0,this.duration)}
   setLoop(enabled,start=this.loopStart,end=this.loopEnd,goStart=false) {
-    const p=this.time,was=this.playing;
+    this.setDifferenceGain(1);const p=this.time,was=this.playing;
     this.loopEnabled=enabled;[this.loopStart,this.loopEnd]=normalizeRange(start,end??this.duration,this.duration);
     if(end===null)this.loopEnd=null;
     const [a,b]=this.range;
