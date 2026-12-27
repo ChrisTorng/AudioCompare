@@ -3,15 +3,18 @@
   "markers": [
     {
       "time": 0,
+      "end": 10,
       "label": "Opening"
     },
     {
       "time": 10,
-      "label": "Ending"
+      "end": 20,
+      "label": "Strongest"
     },
     {
       "time": 20,
-      "label": "Strongest"
+      "end": 30,
+      "label": "Ending"
     }
   ],
   "tracks": [

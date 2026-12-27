@@ -1,4 +1,5 @@
-// Audio tracks share one AudioContext clock. Selection changes gains, never source positions.
+// One shared AudioContext clock. Native loops for complete regions; pre-scheduled
+// segments for recordings with a silent gap or a shorter aligned time range.
 export const clamp = (v,lo,hi) => Math.min(hi,Math.max(lo,v));
 export const dbGain = db => Math.pow(10, db/20);
 export function sourceSchedule(position, offset, length, when) {
@@ -6,8 +7,22 @@ export function sourceSchedule(position, offset, length, when) {
   if (p >= length) return null;
   return {when:when+Math.max(0,-p), offset:Math.max(0,p)};
 }
+export function segmentSchedule(start,end,offset,length,when) {
+  const a=Math.max(start,-offset),b=Math.min(end,length-offset);
+  return b>a ? {when:when+a-start,offset:a+offset,duration:b-a}:null;
+}
 export function timelineLength(tracks) {
   return Math.max(0,...tracks.map(t=>t.buffer.duration-t.offset));
+}
+export function normalizeRange(start,end,duration) {
+  const min=Math.min(.05,duration);
+  const a=clamp(Number.isFinite(start)?start:0,0,Math.max(0,duration-min));
+  const b=clamp(Number.isFinite(end)?end:duration,a+min,duration);
+  return [a,b];
+}
+export function loopPosition(position,elapsed,start,end) {
+  if(end<=start)return start;
+  return start+((position-start+Math.max(0,elapsed))%(end-start)+(end-start))%(end-start);
 }
 export function routeTargets(id, selection, mode, db=0) {
   const g=dbGain(db);
@@ -16,80 +31,131 @@ export function routeTargets(id, selection, mode, db=0) {
 }
 export class CompareEngine {
   constructor(ctx) {
-    this.ctx=ctx; this.tracks=[]; this.playing=false;
-    this.position=0; this.started=0; this.mode='stereo';
-    this.selection={stereo:null,left:null,right:null};
-    this.master=ctx.createGain(); this.master.gain.value=0.8;
-    this.master.connect(ctx.destination);
+    this.ctx=ctx;this.tracks=[];this.playing=false;this.position=0;this.started=0;
+    this.mode='stereo';this.selection={stereo:null,left:null,right:null};
+    this.loopEnabled=true;this.loopStart=0;this.loopEnd=null;this.timer=null;this.partial=[];
+    this.master=ctx.createGain();this.master.gain.value=.8;this.master.connect(ctx.destination);
   }
   get duration(){return timelineLength(this.tracks)}
-  get time(){return clamp(this.playing?this.position+Math.max(0,this.ctx.currentTime-this.started):this.position,0,this.duration)}
+  get range(){return normalizeRange(this.loopStart,this.loopEnd??this.duration,this.duration)}
+  get time(){
+    if(!this.playing)return clamp(this.position,0,this.duration);
+    const elapsed=Math.max(0,this.ctx.currentTime-this.started);
+    if(this.loopEnabled){const [a,b]=this.range;return loopPosition(this.position,elapsed,a,b)}
+    return clamp(this.position+elapsed,0,this.duration);
+  }
   add(id,buffer,offset=0,db=0) {
-    const direct=this.ctx.createGain(), mono=this.ctx.createGain(), left=this.ctx.createGain(), right=this.ctx.createGain();
-    // Web Audio's explicit mono speaker interpretation folds stereo to (L+R)/2.
-    mono.channelCount=1; mono.channelCountMode='explicit'; mono.channelInterpretation='speakers';
+    const direct=this.ctx.createGain(),mono=this.ctx.createGain(),left=this.ctx.createGain(),right=this.ctx.createGain();
+    mono.channelCount=1;mono.channelCountMode='explicit';mono.channelInterpretation='speakers';
     const stereo=this.ctx.createChannelMerger(2);
-    direct.connect(this.master); mono.connect(left); mono.connect(right);
-    left.connect(stereo,0,0); right.connect(stereo,0,1); stereo.connect(this.master);
-    const track={id,buffer,offset,db,direct,mono,left,right,stereo,source:null};
-    for(const node of [direct,left,right]) node.gain.value=0;
-    this.tracks.push(track);
-    if(this.selection.stereo===null)this.selection.stereo=id;
-    if(this.selection.left===null)this.selection.left=id;
-    else if(this.selection.right===null)this.selection.right=id;
-    if(this.playing)this.restart(this.time); else this.applyRoutes(0);
-    return track;
+    direct.connect(this.master);mono.connect(left);mono.connect(right);
+    left.connect(stereo,0,0);right.connect(stereo,0,1);stereo.connect(this.master);
+    const t={id,buffer,offset,db,direct,mono,left,right,stereo,sources:new Set()};
+    for(const n of [direct,left,right])n.gain.value=0;
+    const p=this.time;this.tracks.push(t);
+    if(this.selection.stereo===null)this.selection={stereo:id,left:id,right:id};
+    if(this.playing)this.restart(p);else this.applyRoutes(0);
+    return t;
   }
   remove(id) {
     const t=this.tracks.find(t=>t.id===id);if(!t)return;
-    const was=this.playing, p=this.time; this.stopSources();
+    const was=this.playing,p=this.time;this.stopSources();
     this.tracks=this.tracks.filter(x=>x!==t);
     for(const n of [t.direct,t.mono,t.left,t.right,t.stereo])n.disconnect();
-    for(const key of Object.keys(this.selection)){
-      if(this.selection[key]===id)this.selection[key]=this.tracks[0]?.id??null;
-    }
+    for(const key of Object.keys(this.selection))if(this.selection[key]===id)this.selection[key]=this.tracks[0]?.id??null;
     this.position=clamp(p,0,this.duration);this.playing=false;
-    if(was&&this.position<this.duration)this.start(this.position);else this.applyRoutes(0);
+    if(!this.tracks.length){this.loopStart=0;this.loopEnd=null}
+    if(was&&this.duration>0)this.start(this.position);else this.applyRoutes(0);
   }
-  setMode(mode){this.mode=mode;this.applyRoutes()}
-  select(role,id){if(!this.tracks.some(t=>t.id===id))return;this.selection[role]=id;this.applyRoutes()}
+  setMode(mode){
+    if(mode==='split'&&this.mode==='stereo')this.selection.left=this.selection.right=this.selection.stereo;
+    this.mode=mode;this.applyRoutes();
+  }
+  select(role,id){
+    if(!this.tracks.some(t=>t.id===id))return;
+    if(role==='stereo')this.selection={stereo:id,left:id,right:id};
+    else this.selection[role]=id;
+    this.applyRoutes();
+  }
   swap(){[this.selection.left,this.selection.right]=[this.selection.right,this.selection.left];this.applyRoutes()}
-  setVolume(v){this.master.gain.setTargetAtTime(clamp(v,0,1),this.ctx.currentTime,0.006)}
+  setVolume(v){this.master.gain.setTargetAtTime(clamp(v,0,1),this.ctx.currentTime,.006)}
   setLevel(id,db){const t=this.tracks.find(t=>t.id===id);if(t){t.db=clamp(db,-24,12);this.applyRoutes()}}
   setOffset(id,offset){const t=this.tracks.find(t=>t.id===id);if(!t)return;const p=this.time;t.offset=clamp(offset,-60,60);if(this.playing)this.restart(p);else this.position=clamp(p,0,this.duration)}
-  applyRoutes(ramp=0.008){
+  setLoop(enabled,start=this.loopStart,end=this.loopEnd,goStart=false) {
+    const p=this.time,was=this.playing;
+    this.loopEnabled=enabled;[this.loopStart,this.loopEnd]=normalizeRange(start,end??this.duration,this.duration);
+    if(end===null)this.loopEnd=null;
+    const [a,b]=this.range;
+    const next=enabled&&(goStart||p<a||p>=b)?a:clamp(p,0,this.duration);
+    if(was)this.restart(next);else this.position=next;
+  }
+  applyRoutes(ramp=.008){
     const now=this.ctx.currentTime;
     for(const t of this.tracks){
       const values=routeTargets(t.id,this.selection,this.mode,t.db);
       [t.direct,t.left,t.right].forEach((node,i)=>{
         const p=node.gain;
         if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(now);
-        else {const current=p.value;p.cancelScheduledValues(now);p.setValueAtTime(current,now)}
+        else{const current=p.value;p.cancelScheduledValues(now);p.setValueAtTime(current,now)}
         if(ramp>0)p.linearRampToValueAtTime(values[i],now+ramp);else p.setValueAtTime(values[i],now);
       });
     }
   }
-  stopSources(){
-    for(const t of this.tracks)if(t.source){
-      try{t.source.stop()}catch{} t.source.disconnect();t.source=null;
+  newSource(t){
+    const s=this.ctx.createBufferSource();s.buffer=t.buffer;s.connect(t.direct);s.connect(t.mono);t.sources.add(s);
+    s.onended=()=>{s.disconnect();t.sources.delete(s)};return s;
+  }
+  scheduleSegment(t,start,end,when){
+    const plan=segmentSchedule(start,end,t.offset,t.buffer.duration,when);if(!plan)return;
+    this.newSource(t).start(plan.when,plan.offset,plan.duration);
+  }
+  queuePartial(){
+    if(!this.playing)return;
+    const now=this.ctx.currentTime,horizon=now+3;
+    for(const item of this.partial){
+      const {t,a,b}=item,span=b-a;
+      if(item.next+span<=now)item.next+=Math.floor((now-item.next)/span)*span;
+      while(item.next<horizon){
+        const delay=Math.max(0,now-item.next);
+        if(delay<span)this.scheduleSegment(t,a+delay,b,item.next+delay);
+        item.next+=span;
+      }
     }
+  }
+  stopSources(){
+    if(this.timer!==null){clearInterval(this.timer);this.timer=null}this.partial=[];
+    for(const t of this.tracks)for(const s of t.sources){try{s.stop()}catch{}s.disconnect();t.sources.delete(s)}
   }
   start(position=this.position){
     if(!this.tracks.length||this.duration<=0)return;
-    this.stopSources();this.position=clamp(position,0,this.duration);
-    if(this.position>=this.duration)this.position=0;
-    this.started=this.ctx.currentTime+0.04;
-    this.playing=true;this.applyRoutes(0);
+    this.stopSources();
+    const [a,b]=this.range;
+    this.position=clamp(position,0,this.duration);
+    if(this.loopEnabled&&(this.position<a||this.position>=b))this.position=a;
+    else if(!this.loopEnabled&&this.position>=this.duration)this.position=0;
+    this.started=this.ctx.currentTime+.04;this.playing=true;this.applyRoutes(0);
     for(const t of this.tracks){
-      const plan=sourceSchedule(this.position,t.offset,t.buffer.duration,this.started);
-      if(!plan)continue;
-      const source=this.ctx.createBufferSource();source.buffer=t.buffer;
-      source.connect(t.direct);source.connect(t.mono);
-      source.start(plan.when,plan.offset);t.source=source;
+      if(this.loopEnabled){
+        // All timings here refer to the same timeline, not each track's individual length.
+        if(a+t.offset>=0&&b+t.offset<=t.buffer.duration+1e-7){
+          const s=this.newSource(t);s.loop=true;s.loopStart=a+t.offset;s.loopEnd=Math.min(b+t.offset,t.buffer.duration);
+          s.start(this.started,this.position+t.offset);
+        }else if(segmentSchedule(a,b,t.offset,t.buffer.duration,0)){
+          this.scheduleSegment(t,this.position,b,this.started);
+          this.partial.push({t,a,b,next:this.started+b-this.position});
+        }
+      }else{
+        this.scheduleSegment(t,this.position,this.duration,this.started);
+      }
     }
+    if(this.partial.length){this.queuePartial();this.timer=setInterval(()=>this.queuePartial(),150)}
   }
   pause(){this.position=this.time;this.playing=false;this.stopSources()}
   restart(p){this.stopSources();this.start(clamp(p,0,this.duration))}
-  seek(p){p=clamp(p,0,this.duration);if(this.playing&&p<this.duration)this.restart(p);else{this.pause();this.position=p}}
-  tick(){if(this.playing&&this.time>=this.duration){this.pause();this.position=this.duration;return true}return false}
+  seek(p){
+    p=clamp(p,0,this.duration);
+    if(this.loopEnabled){const [a,b]=this.range;p=clamp(p,a,Math.max(a,b-.0001))}
+    if(this.playing&&(this.loopEnabled||p<this.duration))this.restart(p);else{this.pause();this.position=p}
+  }
+  tick(){if(this.playing&&!this.loopEnabled&&this.time>=this.duration){this.pause();this.position=this.duration;return true}return false}
 }

@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parent
 LIMIT = 2 * 1024**3
 MAX_AUDIO = 30 * 60
-PUBLIC = {"index.html", "style.css", "app.js", "engine.js"}
+PUBLIC = {"index.html", "style.css", "app.js", "engine.js", "visuals.js"}
 class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     def __init__(self, *args, **kwargs):

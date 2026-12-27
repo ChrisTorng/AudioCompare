@@ -1,0 +1,95 @@
+import {clamp,dbGain} from './engine.js';
+const BINS=1800;
+const POS='#f0a346',NEG='#72b9ff',COMMON='#e3e8ed',BG='#080a10';
+// A shared, non-normalized amplitude scale; max absolute stereo excursion per bin.
+export function makePeaks(buffer,bins=BINS){
+  const c=buffer.getChannelData(0),d=buffer.numberOfChannels>1?buffer.getChannelData(1):c,a=new Float32Array(bins);
+  for(let i=0;i<bins;i++){
+    let peak=0;const from=Math.floor(i*c.length/bins),to=Math.max(from+1,Math.floor((i+1)*c.length/bins));
+    const stride=Math.max(1,Math.floor((to-from)/1800));
+    for(let k=from;k<Math.min(to,c.length);k+=stride)peak=Math.max(peak,Math.abs(c[k]),Math.abs(d[k]));
+    a[i]=peak;
+  }return a;
+}
+export function peakAt(track,start,end){
+  if(!track||!track.peaks||end+track.offset<=0||start+track.offset>=track.buffer.duration)return 0;
+  const n=track.peaks.length,d=track.buffer.duration;
+  const a=clamp(Math.floor((start+track.offset)/d*n),0,n-1),b=clamp(Math.ceil((end+track.offset)/d*n),a+1,n);
+  let v=0;for(let i=a;i<b;i++)v=Math.max(v,track.peaks[i]);
+  return v*dbGain(track.db);
+}
+export function waveBands(actual,reference){return {common:Math.min(actual,reference),added:Math.max(0,actual-reference),reduced:Math.max(0,reference-actual)}}
+export function drawWave(canvas,t,reference,duration,position){
+  if(!canvas||!t)return;
+  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;if(!w||!h||duration<=0)return;
+  const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
+  if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph}
+  const key=[pw,ph,duration,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db].join('|');
+  if(canvas._waveKey!==key){
+    const bg=document.createElement('canvas');bg.width=pw;bg.height=ph;
+    const g=bg.getContext('2d');g.fillStyle=BG;g.fillRect(0,0,pw,ph);
+    for(let i=0;i<pw;i++){
+      const start=i/pw*duration,end=(i+1)/pw*duration;
+      const a=peakAt(t,start,end),b=reference?peakAt(reference,start,end):a;
+      const bands=waveBands(a,b);
+      const base=Math.min(ph,bands.common*(ph-1)),top=Math.min(ph,Math.max(a,b)*(ph-1));
+      g.fillStyle=COMMON;g.fillRect(i,ph-base,1,base);
+      if(top>base){g.fillStyle=bands.added>0?POS:NEG;g.fillRect(i,ph-top,1,top-base)}
+    }
+    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
+  }
+  const x=Math.round(clamp(position/duration,0,1)*(pw-1));if(canvas._cursor===x)return;
+  const g=canvas.getContext('2d');g.drawImage(canvas._waveBg,0,0);g.fillStyle='#75e5d4';g.fillRect(x,0,Math.max(1,dpr),ph);canvas._cursor=x;
+}
+// Exact palette stops and contrast curve from the old music-player gen_visuals.py.
+const STOPS=[[0,0,3],[30,16,68],[83,18,123],[187,55,84],[251,252,73]];
+export function magma(value){
+ let t=clamp(value,0,1)**.4;t=clamp(t>.85?.85+(t-.85)*1.6:t,0,1);
+ const j=Math.min(3,Math.floor(t*4)),p=t*4-j;
+ return STOPS[j].map((v,i)=>Math.round(v+(STOPS[j+1][i]-v)*p));
+}
+export function diffColor(delta,level){
+  if(level<-85)return [0,0,3];
+  const a=clamp(Math.abs(delta)/18,0,1)*clamp((level+85)/30,0,1);
+  const color=delta>=0?[240,163,70]:[114,185,255];return color.map(v=>Math.round(v*a));
+}
+const N=2048,W=560,H=112,REV=new Uint16Array(N),WIN=new Float32Array(N),COS=new Float32Array(N/2),SIN=new Float32Array(N/2);
+for(let i=0;i<N;i++){let n=i,r=0;for(let j=0;j<11;j++){r=(r<<1)|(n&1);n>>=1}REV[i]=r;WIN[i]=.5-.5*Math.cos(2*Math.PI*i/(N-1))}
+for(let j=0;j<N/2;j++){COS[j]=Math.cos(-2*Math.PI*j/N);SIN[j]=Math.sin(-2*Math.PI*j/N)}
+function fftAt(track,time,re,im){
+ const b=track.buffer,sr=b.sampleRate,from=Math.round((time+track.offset)*sr-N/2);
+ const l=b.getChannelData(0),r=b.numberOfChannels>1?b.getChannelData(1):l;
+ for(let k=0;k<N;k++){const i=from+k,v=i>=0&&i<l.length?(l[i]+r[i])*.5:0;re[REV[k]]=v*WIN[k];im[REV[k]]=0}
+ for(let size=2;size<=N;size*=2){const half=size/2,step=N/size;for(let a=0;a<N;a+=size)for(let j=0;j<half;j++){
+   const u=a+j,v=u+half,ci=j*step,tr=re[v]*COS[ci]-im[v]*SIN[ci],ti=re[v]*SIN[ci]+im[v]*COS[ci];
+   re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;
+ }}
+}
+const mel=hz=>2595*Math.log10(1+hz/700),hz=m=>700*(10**(m/2595)-1);
+function bands(sr){
+ const max=mel(Math.min(20000,sr/2)),edges=Array.from({length:H+1},(_,i)=>Math.round(hz(max*i/H)*N/sr));
+ return edges.slice(0,-1).map((a,i)=>[clamp(a,0,N/2-1),clamp(Math.max(a+1,edges[i+1]),1,N/2)])
+}
+const cache=new WeakMap();
+export async function spectrogram(track,duration,valid=()=>true){
+ const key=[duration,track.offset,track.db].join('|'),cached=cache.get(track);if(cached?.key===key)return cached.data;
+ const data=new Float32Array(W*H),re=new Float32Array(N),im=new Float32Array(N),ranges=bands(track.buffer.sampleRate);
+ const scale=4/N;
+ for(let x=0;x<W;x++){
+   if(x%24===0){await new Promise(r=>setTimeout(r,0));if(!valid())return null}
+   fftAt(track,(x+.5)/W*duration,re,im);
+   for(let y=0;y<H;y++){
+     const [a,b]=ranges[y];let max=0;for(let k=a;k<b;k++)max=Math.max(max,re[k]**2+im[k]**2);
+     data[(H-1-y)*W+x]=Math.max(-120,10*Math.log10(max*scale*scale+1e-12)+track.db);
+   }
+ }
+ cache.set(track,{key,data});return data;
+}
+export function paintSpec(canvas,data,other=null){
+ canvas.width=W;canvas.height=H;
+ const g=canvas.getContext('2d'),img=g.createImageData(W,H);
+ for(let i=0;i<data.length;i++){
+   const rgb=other?diffColor(data[i]-other[i],Math.max(data[i],other[i])):magma((data[i]+95)/80);
+   img.data[i*4]=rgb[0];img.data[i*4+1]=rgb[1];img.data[i*4+2]=rgb[2];img.data[i*4+3]=255;
+ }g.putImageData(img,0,0);
+}

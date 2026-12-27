@@ -1,8 +1,10 @@
 import {CompareEngine,clamp} from './engine.js';
+import {makePeaks,drawWave,spectrogram,paintSpec} from './visuals.js';
 const $=id=>document.getElementById(id);
 const Context=window.AudioContext||window.webkitAudioContext;
 const ctx=new Context(), engine=new CompareEngine(ctx);
 const tracks=$('tracks'), seek=$('seek'); let counter=0,busy=false,markers=[],dragging=false;
+let referenceId=null, detailKey='', detailVersion=0, loopDrag=null, detailPair=[];
 let memory=0;const MEMORY_LIMIT=900*1024*1024;
 const labels=['Original','High-pass filter','FFT denoise','Wavelet denoise','Wiener denoise','Demucs 6-stem piano','Demucs hybrid 70% piano','Demucs vocal reduction','Noise-profile Wiener'];
 const fmt=t=>{const cs=Math.round(Math.max(0,t)*100);return Math.floor(cs/6000)+':'+Math.floor(cs%6000/100).toString().padStart(2,'0')+'.'+(cs%100).toString().padStart(2,'0')};
@@ -10,23 +12,114 @@ function status(s){$('status').textContent=s}
 function getMeta(id){return engine.tracks.find(t=>t.id===id)}
 function activeNames(){const a=engine.selection;const name=id=>getMeta(id)?.label??'None';return engine.mode==='stereo'?'Listening: '+name(a.stereo):'L: '+name(a.left)+'  |  R: '+name(a.right)}
 function note(){ $('now').textContent=engine.tracks.length?activeNames():'Add recordings to compare.' }
-function makePeaks(buffer,bins=480){
- const c=buffer.getChannelData(0), d=buffer.numberOfChannels>1?buffer.getChannelData(1):c,a=new Float32Array(bins);
- for(let i=0;i<bins;i++){let peak=0;const start=Math.floor(i*c.length/bins),end=Math.floor((i+1)*c.length/bins),stride=Math.max(1,Math.floor((end-start)/160));for(let k=start;k<end;k+=stride)peak=Math.max(peak,Math.abs(c[k]),Math.abs(d[k]));a[i]=peak}
- return a;
+function refTrack(){return getMeta(referenceId)||engine.tracks[0]}
+function activeTracks(){
+ const a=engine.selection;
+ if(engine.mode==='stereo')return [getMeta(a.stereo)].filter(Boolean);
+ const l=getMeta(a.left),r=getMeta(a.right);
+ return l&&r&&l.id!==r.id?[l,r]:[l||r].filter(Boolean);
 }
-function draw(t){
- const canvas=t.canvas;if(!canvas)return;
- const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
- const dpr=window.devicePixelRatio||1;
- const key=[w,h,dpr,engine.duration,t.offset,Math.round(engine.time*100)].join('|');if(t.lastPaint===key)return;t.lastPaint=key;
- if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}
- const g=canvas.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
- const dur=engine.duration||1;g.strokeStyle='#41576a';g.beginPath();g.moveTo(0,h/2);g.lineTo(w,h/2);g.stroke();
- g.fillStyle='#80a6b5';const n=t.peaks.length;
- for(let i=0;i<n;i++){const at=t.buffer.duration*i/n-t.offset;const x=at/dur*w;if(x<0||x>w)continue;const p=t.peaks[i],height=Math.max(1,p*(h-2));g.fillRect(x,(h-height)/2,Math.max(1,w*t.buffer.duration/dur/n),height)}
- const x=engine.time/dur*w;g.fillStyle='#8feee0';g.fillRect(x-0.5,0,1.5,h);
+function draw(t){const ref=refTrack();drawWave(t.canvas,t,ref===t?null:ref,engine.duration,engine.time)}
+function updateReference(){
+ const pick=$('reference'),ids=engine.tracks.map(t=>t.id).join(',');
+ if(pick.dataset.ids!==ids){
+   pick.replaceChildren();for(const t of engine.tracks){const o=document.createElement('option');o.value=t.id;o.textContent=t.label;pick.append(o)}
+   pick.dataset.ids=ids;
+ }
+ if(!getMeta(referenceId))referenceId=engine.tracks[0]?.id??null;
+ pick.value=referenceId??'';pick.disabled=!engine.tracks.length;
 }
+function renderLoop(a,b){
+ const d=engine.duration||1;
+ $('loop-fill').style.left=100*a/d+'%';$('loop-fill').style.width=100*Math.max(0,b-a)/d+'%';
+ $('loop-start').style.left=100*a/d+'%';$('loop-end').style.left=100*b/d+'%';
+ $('loop-from').value=a.toFixed(2);$('loop-to').value=b.toFixed(2);
+ $('loop-start').setAttribute('aria-valuenow',a.toFixed(2));$('loop-end').setAttribute('aria-valuenow',b.toFixed(2));
+ $('loop-caption').textContent=fmt(a)+' – '+fmt(b);
+}
+function syncLoop(){
+ const [a,b]=engine.range,d=engine.duration;
+ if(!loopDrag)renderLoop(a,b);
+ $('loop-enabled').checked=engine.loopEnabled;$('loop-strip').classList.toggle('off',!engine.loopEnabled);
+ for(const id of ['loop-enabled','loop-full','loop-from','loop-to','mark-in','mark-out','loop-start','loop-end'])$(id).disabled=!d;
+ $('loop-full').setAttribute('aria-pressed',String(engine.loopEnabled&&a===0&&Math.abs(b-d)<.001));
+ $('markers').querySelectorAll('button').forEach(btn=>btn.setAttribute('aria-pressed',String(engine.loopEnabled&&Math.abs(a-Number(btn.dataset.start))<.001&&Math.abs(b-Number(btn.dataset.end))<.001)));
+}
+function applyRange(a,b,goStart=true){
+ if(!engine.duration)return;engine.setLoop(true,Math.min(a,b),Math.max(a,b),goStart);sync();
+}
+function pointerTime(e){const r=$('loop-strip').getBoundingClientRect();return clamp((e.clientX-r.left)/r.width,0,1)*engine.duration}
+const loopStrip=$('loop-strip');
+loopStrip.addEventListener('pointerdown',e=>{
+ if(!engine.duration||e.button!==0)return;e.preventDefault();
+ const [a,b]=engine.range,p=pointerTime(e);
+ const mode=e.target.id==='loop-start'?'start':e.target.id==='loop-end'?'end':'new';
+ loopDrag={mode,anchor:p,a,b,start:a,end:b};loopStrip.setPointerCapture(e.pointerId);
+ if(mode==='new'){loopDrag.start=p;loopDrag.end=p;renderLoop(p,p)}
+});
+loopStrip.addEventListener('pointermove',e=>{
+ if(!loopDrag)return;const p=pointerTime(e),d=loopDrag;
+ if(d.mode==='start'){d.start=Math.min(p,d.b-.05);d.end=d.b}
+ else if(d.mode==='end'){d.start=d.a;d.end=Math.max(p,d.a+.05)}
+ else{d.start=Math.min(d.anchor,p);d.end=Math.max(d.anchor,p)}
+ renderLoop(clamp(d.start,0,engine.duration),clamp(d.end,0,engine.duration));
+});
+loopStrip.addEventListener('pointerup',e=>{if(!loopDrag)return;const d=loopDrag;loopDrag=null;
+ if(d.end-d.start>=.05)applyRange(d.start,d.end,d.mode==='new');
+ else {engine.seek(d.anchor);sync()}
+});
+loopStrip.addEventListener('pointercancel',()=>{loopDrag=null;syncLoop()});
+for(const [id,side] of [['loop-start','start'],['loop-end','end']])$(id).addEventListener('keydown',e=>{
+ if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.stopPropagation();e.preventDefault();
+ const [a,b]=engine.range,delta=(e.key==='ArrowRight'?1:-1)*(e.shiftKey?1:.1);
+ if(side==='start')applyRange(clamp(a+delta,0,b-.05),b,false);
+ else applyRange(a,clamp(b+delta,a+.05,engine.duration),false);
+});
+$('loop-enabled').onchange=e=>{engine.setLoop(e.target.checked);sync()};
+$('loop-full').onclick=()=>{engine.setLoop(true,0,null);sync()};
+$('loop-from').onchange=e=>{const [,b]=engine.range;applyRange(clamp(Number(e.target.value)||0,0,b-.05),b,false)};
+$('loop-to').onchange=e=>{const [a]=engine.range;applyRange(a,clamp(Number(e.target.value)||0,a+.05,engine.duration),false)};
+$('mark-in').onclick=()=>{const [,b]=engine.range;applyRange(Math.min(engine.time,b-.05),b,false)};
+$('mark-out').onclick=()=>{const [a]=engine.range;applyRange(a,Math.max(engine.time,a+.05),false)};
+$('reference').onchange=e=>{referenceId=e.target.value;sync()};
+function specCard(label,kind){
+ const container=document.createElement('div');container.className='spec-card';container.dataset.kind=kind;
+ const title=document.createElement('div');title.className='spec-label';title.textContent=label;
+ const wrap=document.createElement('div');wrap.className='spec-wrap';
+ const cv=document.createElement('canvas');cv.className='spectrogram';cv.setAttribute('aria-label',label);
+ const cursor=document.createElement('i');cursor.className='spec-cursor';wrap.append(cv,cursor);
+ const timeLabels=document.createElement('div');timeLabels.className='spec-time';timeLabels.textContent='20 kHz ↑     ·     0 Hz ↓';
+ wrap.onclick=e=>{const r=wrap.getBoundingClientRect();engine.seek((e.clientX-r.left)/r.width*engine.duration);sync()};
+ container.append(title,wrap,timeLabels);$('spec-grid').append(container);return cv;
+}
+async function refreshDetail(){
+ const list=activeTracks(),dur=engine.duration;
+ const key=[dur,...list.flatMap(t=>[t.id,t.offset,t.db])].join('|');
+ if(key===detailKey)return;detailKey=key;const version=++detailVersion;detailPair=list;
+ $('detail').hidden=!list.length;$('spec-grid').replaceChildren();
+ if(!list.length)return;
+ const two=list.length===2;
+ $('detail-title').textContent=two?'L: '+list[0].label+'   |   R: '+list[1].label:list[0].label;
+ $('detail-legend').hidden=!two;
+ $('spec-grid').classList.toggle('three',two);
+ const first=specCard(two?'L · '+list[0].label:'Spectrum · '+list[0].label,'left');
+ const second=two?specCard('R · '+list[1].label,'right'):null;
+ const delta=two?specCard('Difference · L minus R','difference'):null;
+ $('spec-status').textContent='Analyzing spectrum…';
+ try{
+   const valid=()=>version===detailVersion;
+   const x=await spectrogram(list[0],dur,valid);if(!valid()||!x)return;paintSpec(first,x);
+   if(two){const y=await spectrogram(list[1],dur,valid);if(!valid()||!y)return;paintSpec(second,y);paintSpec(delta,x,y)}
+   if(valid())$('spec-status').textContent='Magma · same dB scale · mel frequency';
+ }catch(e){if(version===detailVersion)$('spec-status').textContent='Spectrum unavailable: '+e.message}
+}
+function drawDetail(){
+ if(!detailPair.length)return;
+ drawWave($('detail-wave'),detailPair[0],detailPair[1]||null,engine.duration,engine.time);
+ const pct=100*engine.time/(engine.duration||1);
+ $('spec-grid').querySelectorAll('.spec-cursor').forEach(c=>c.style.left=pct+'%');
+}
+$('detail-wave').onclick=e=>{const r=$('detail-wave').getBoundingClientRect();engine.seek((e.clientX-r.left)/r.width*engine.duration);sync()};
 function sync(){
  const present=engine.tracks.length>0;
  $('clear').disabled=!present||busy;$('play').disabled=!present||busy;$('back').disabled=!present;$('forward').disabled=!present;seek.disabled=!present;
@@ -42,10 +135,11 @@ function sync(){
   row.querySelector('.left').setAttribute('aria-pressed',l&&engine.mode==='split');
   row.querySelector('.right').setAttribute('aria-pressed',r&&engine.mode==='split');
  });
+ updateReference();syncLoop();refreshDetail();
 }
 function choose(id,role='stereo'){
  if(role==='stereo'){engine.setMode('stereo');engine.select('stereo',id)}
- else{if(engine.selection.right===null)engine.selection.right=engine.selection.stereo;engine.setMode('split');engine.select(role,id)}
+ else{engine.setMode('split');engine.select(role,id)}
  sync();
 }
 function addRow(t,fileName,label){
@@ -85,7 +179,7 @@ async function loadFiles(list){
  try{for(const file of list){status('Decoding '+file.name+' …');try{admit(await decodeFile(file),file.name,file.name)}catch(e){errors.push(file.name+': '+e.message)}}}
  finally{busy=false;sync();status(engine.tracks.length+' tracks loaded. '+(errors.length?'\n'+errors.join('\n'):''))}
 }
-function setMarkers(items){markers=items||[];$('markers').replaceChildren();for(const m of markers){const b=document.createElement('button');b.textContent=m.label+' · '+fmt(m.time);b.onclick=()=>{engine.seek(m.time);sync()};$('markers').append(b)}}
+function setMarkers(items){markers=items||[];$('markers').replaceChildren();for(const [i,m] of markers.entries()){const end=m.end??markers[i+1]?.time??engine.duration;const b=document.createElement('button');b.textContent=m.label+' · '+fmt(m.time)+'–'+fmt(end);b.dataset.start=m.time;b.dataset.end=end;b.onclick=()=>applyRange(m.time,end,true);$('markers').append(b)}}
 async function loadDemo(){
  if(busy)return;busy=true;sync();$('demo').disabled=true;const errors=[];
  try{const r=await fetch('demo/manifest.json');if(!r.ok)throw new Error('Demo files not present');const manifest=await r.json();
@@ -96,14 +190,14 @@ async function loadDemo(){
 }
 async function toggle(){if(!engine.tracks.length||busy)return;if(engine.playing)engine.pause();else{await ctx.resume();engine.start()}sync()}
 $('play').onclick=toggle;$('back').onclick=()=>{engine.seek(engine.time-5);sync()};$('forward').onclick=()=>{engine.seek(engine.time+5);sync()};
-$('stereo').onclick=()=>{engine.setMode('stereo');sync()};$('split').onclick=()=>{if(!engine.selection.right)engine.selection.right=engine.selection.stereo;engine.setMode('split');sync()};$('swap').onclick=()=>{engine.swap();sync()};
+$('stereo').onclick=()=>{engine.setMode('stereo');sync()};$('split').onclick=()=>{engine.setMode('split');sync()};$('swap').onclick=()=>{engine.swap();sync()};
 $('volume').oninput=e=>engine.setVolume(Number(e.target.value)/100);
 seek.onpointerdown=()=>dragging=true;seek.oninput=e=>{if(dragging){$('time').textContent=fmt(Number(e.target.value))+' / '+fmt(engine.duration)}else{engine.seek(Number(e.target.value));sync()}};
 seek.onchange=e=>{dragging=false;engine.seek(Number(e.target.value));sync()};seek.onpointercancel=()=>{dragging=false;sync()};
 $('files').onchange=e=>{const list=Array.from(e.target.files);e.target.value='';loadFiles(list)};
 const drop=$('drop');for(const event of ['dragover','dragenter'])drop.addEventListener(event,e=>{e.preventDefault();drop.classList.add('drag')});drop.addEventListener('dragleave',()=>drop.classList.remove('drag'));drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('drag');loadFiles(Array.from(e.dataTransfer.files))});
 $('demo').onclick=loadDemo;
-$('clear').onclick=()=>{engine.pause();for(const t of [...engine.tracks])engine.remove(t.id);tracks.replaceChildren();memory=0;setMarkers([]);$('demo').disabled=false;status('No tracks loaded.');sync()};
+$('clear').onclick=()=>{engine.pause();for(const t of [...engine.tracks])engine.remove(t.id);tracks.replaceChildren();memory=0;referenceId=null;engine.setLoop(true,0,null);setMarkers([]);$('demo').disabled=false;status('No tracks loaded.');sync()};
 window.addEventListener('keydown',e=>{
  if(e.target.matches('input,select,textarea')||e.target.isContentEditable||e.ctrlKey||e.metaKey||e.repeat)return;
  if(e.code==='Space'){e.preventDefault();toggle()}
@@ -111,5 +205,5 @@ window.addEventListener('keydown',e=>{
  else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();engine.seek(engine.time+(e.key==='ArrowLeft'?-2:2));sync()}
  else if(e.key.toLowerCase()==='s'){engine.swap();sync()}
 });
-let lastDraw=0;function frame(ts){if(engine.tick())sync();if(engine.playing&&!dragging){seek.value=engine.time;$('time').textContent=fmt(engine.time)+' / '+fmt(engine.duration)}if(ts-lastDraw>50){engine.tracks.forEach(draw);lastDraw=ts}requestAnimationFrame(frame)}requestAnimationFrame(frame);
+let lastDraw=0;function frame(ts){if(engine.tick())sync();if(engine.playing&&!dragging){seek.value=engine.time;$('time').textContent=fmt(engine.time)+' / '+fmt(engine.duration)}if(ts-lastDraw>50){engine.tracks.forEach(draw);drawDetail();lastDraw=ts}requestAnimationFrame(frame)}requestAnimationFrame(frame);
 sync();loadDemo();

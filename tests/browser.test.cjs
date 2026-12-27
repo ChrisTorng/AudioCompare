@@ -8,19 +8,37 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.goto(process.env.AUDIOCOMPARE_URL||'http://127.0.0.1:8767/');
   await page.waitForFunction(()=>document.querySelectorAll('.track').length===9&&document.querySelector('#status').textContent.includes('Demo ready'),{},{timeout:60000});
   assert.equal(await page.locator('.track').count(),9);
+  assert.equal(await page.locator('#loop-enabled').isChecked(),true);
+  assert.equal(Number(await page.locator('#loop-to').inputValue()),30);
+  assert.equal(await page.locator('#spec-grid .spec-card').count(),1);
+  await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));
+  assert(await page.locator('#spec-grid canvas').evaluate(c=>new Set(c.getContext('2d').getImageData(0,0,c.width,c.height).data).size>30));
   await page.click('#play');await page.waitForTimeout(450);
   const before=Number(await page.locator('#seek').inputValue());
   await page.locator('.track').nth(2).locator('.listen').click();await page.waitForTimeout(300);
   assert(Number(await page.locator('#seek').inputValue())>before);
   assert((await page.locator('#now').textContent()).includes('FFT'));
-  await page.locator('.track').nth(4).locator('.left').click();await page.locator('.track').nth(5).locator('.right').click();
+  await page.locator('.track').nth(4).locator('.left').click();
+  assert((await page.locator('#now').textContent()).includes('R: FFT'));
+  await page.locator('.track').nth(5).locator('.right').click();
   assert((await page.locator('#now').textContent()).includes('L: Wiener'));
   assert((await page.locator('#now').textContent()).includes('R: Demucs'));
   await page.click('#swap');
   assert((await page.locator('#now').textContent()).includes('L: Demucs'));
   assert(Number(await page.locator('#seek').inputValue())>before);
+  await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));
+  assert.equal(await page.locator('#spec-grid .spec-card').count(),3);
+  assert(await page.locator('[data-kind=difference] canvas').evaluate(c=>new Set(c.getContext('2d').getImageData(0,0,c.width,c.height).data).size>30));
   await page.click('#play');await page.locator('#markers button').nth(1).click();
   assert.equal(Number(await page.locator('#seek').inputValue()),10);
+  assert.equal(Number(await page.locator('#loop-to').inputValue()),20);
+  assert((await page.locator('#markers button').nth(1).textContent()).includes('Strongest'));
+  // Set a short, custom range and verify repeated wrap without transport stopping.
+  await page.click('#loop-full');await page.locator('#loop-from').fill('2');await page.locator('#loop-from').press('Enter');await page.locator('#loop-to').fill('2.30');await page.locator('#loop-to').press('Enter');await page.locator('#loop-to').blur();
+  assert.equal(Number(await page.locator('#loop-from').inputValue()),2);assert.equal(Number(await page.locator('#loop-to').inputValue()),2.3);
+  await page.click('#play');await page.waitForTimeout(750);let loopPos=Number(await page.locator('#seek').inputValue());assert(loopPos>=2&&loopPos<=2.3,'loop position '+loopPos);assert((await page.locator('#play').textContent()).includes('Pause'));
+  await page.click('#play');await page.click('#loop-full');
+  const strip=await page.locator('#loop-strip').boundingBox();await page.mouse.move(strip.x+strip.width/6,strip.y+strip.height/2);await page.mouse.down();await page.mouse.move(strip.x+strip.width*.4,strip.y+strip.height/2,{steps:12});await page.mouse.up();assert(Math.abs(Number(await page.locator('#loop-from').inputValue())-5)<.12);assert(Math.abs(Number(await page.locator('#loop-to').inputValue())-12)<.12);await page.click('#loop-full');
   // Test actual sample mixing in the browser's offline audio renderer.
   const values=await page.evaluate(async()=>{
     const {CompareEngine}=await import('./engine.js');
@@ -37,6 +55,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   });
   const want=[[.1,.3],[.5,.7],[.2,.6],[.6,.2]];
   for(let i=0;i<want.length;i++)for(let ch=0;ch<2;ch++)assert(Math.abs(values[i][ch]-want[i][ch])<.0001,JSON.stringify(values));
+  const loopValues=await page.evaluate(async()=>{
+    const {CompareEngine}=await import('./engine.js');const c=new OfflineAudioContext(2,48000,48000),e=new CompareEngine(c);
+    const a=c.createBuffer(1,48000,48000),b=c.createBuffer(1,14400,48000);
+    for(let i=0;i<a.length;i++)a.getChannelData(0)[i]=i/48000;
+    b.getChannelData(0).fill(.4);
+    e.add('a',a);e.add('b',b);e.master.gain.value=1;e.setMode('split');e.select('right','b');e.setLoop(true,.2,.5,true);e.start();
+    const out=await c.startRendering();e.pause();
+    return [.10,.20,.36,.41,.64,.71].map(t=>[out.getChannelData(0)[Math.floor(t*48000)],out.getChannelData(1)[Math.floor(t*48000)]]);
+  });
+  const loopWant=[[.26,.4],[.36,0],[.22,.4],[.27,.4],[.20,.4],[.27,.4]];
+  for(let i=0;i<loopWant.length;i++)for(let ch=0;ch<2;ch++)assert(Math.abs(loopValues[i][ch]-loopWant[i][ch])<.002,JSON.stringify(loopValues));
   if(process.env.VIDEO_TEST_PATH){
     await page.locator('#files').setInputFiles(process.env.VIDEO_TEST_PATH);
     await page.waitForFunction(()=>document.querySelectorAll('.track').length===10,{},{timeout:90000});
@@ -45,6 +74,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   await page.click('#clear');assert.equal(await page.locator('.track').count(),0);assert.equal(await page.locator('#demo').isEnabled(),true);assert.deepEqual(failures,[]);
-  console.log('PASS: nine real demo decodes, live switching, split and swap, seek, offline sample-accurate stereo routing, optional video import, mobile fit',JSON.stringify(values));
+  console.log('PASS: nine real demo decodes, live switching, split and swap, seek, offline sample-accurate stereo routing, loop boundaries including partial track silence, custom range, reference waveform, spectrum diff, optional video import, mobile fit',JSON.stringify({values,loopValues}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

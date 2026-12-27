@@ -4,3 +4,9 @@ test('positive offset skips leading sound; negative waits before start',()=>{ass
 test('timeline incorporates signed offsets',()=>assert.equal(timelineLength([{buffer:{duration:10},offset:2},{buffer:{duration:12},offset:-3}]),15));
 test('stereo listening changes gains only',()=>{const s={stereo:'a',left:'a',right:'b'};assert.deepEqual(routeTargets('a',s,'stereo'),[1,0,0]);assert.deepEqual(routeTargets('b',s,'stereo'),[0,0,0]);s.stereo='b';assert.deepEqual(routeTargets('b',s,'stereo'),[1,0,0])});
 test('split routes each track independently, same source allowed in both ears',()=>{const s={stereo:'a',left:'a',right:'b'};assert.deepEqual(routeTargets('a',s,'split'),[0,1,0]);assert.deepEqual(routeTargets('b',s,'split'),[0,0,1]);s.right='a';assert.deepEqual(routeTargets('a',s,'split',-6),[0,dbGain(-6),dbGain(-6)])});
+
+import {normalizeRange,loopPosition,segmentSchedule} from '../engine.js';
+test('loop position wraps on shared clock and never grows outside segment',()=>{assert.deepEqual(normalizeRange(10,20,30),[10,20]);assert.equal(loopPosition(19,2,10,20),11);assert.equal(loopPosition(10,20,10,20),10)});
+test('partial recording only schedules audible overlap on common timeline',()=>{assert.deepEqual(segmentSchedule(0,10,-2,5,100),{when:102,offset:0,duration:5});assert.deepEqual(segmentSchedule(0,10,2,5,100),{when:100,offset:2,duration:3});assert.equal(segmentSchedule(0,1,-2,5,100),null)});
+import {waveBands,magma,diffColor} from '../visuals.js';
+test('difference bands distinguish additions and reductions without normalization',()=>{assert.deepEqual(waveBands(.75,.5),{common:.5,added:.25,reduced:0});assert.deepEqual(waveBands(.25,.5),{common:.25,added:0,reduced:.25});assert.deepEqual(magma(0),[0,0,3]);assert.deepEqual(magma(1),[251,252,73]);assert.ok(diffColor(12,-30)[0]>diffColor(12,-30)[2]);assert.ok(diffColor(-12,-30)[2]>diffColor(-12,-30)[0])});
