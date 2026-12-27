@@ -53,6 +53,42 @@
     {
       "file": "09-profile-wiener.flac",
       "label": "Noise-profile Wiener"
+    },
+    {
+      "file": "10-demucs4-other.flac",
+      "label": "Demucs 4-stem Other"
+    },
+    {
+      "file": "11-demucs4-other-bass.flac",
+      "label": "Demucs 4-stem Other + Bass"
+    },
+    {
+      "file": "12-demucs6-instrumental.flac",
+      "label": "Demucs 6-stem Piano + Guitar + Bass + Other"
+    },
+    {
+      "file": "13-uvr-denoise-lite.flac",
+      "label": "UVR DeNoise-Lite (No Noise)"
+    },
+    {
+      "file": "14-deformer-s-piano.flac",
+      "label": "DeFormer S Piano"
+    },
+    {
+      "file": "15-deformer-s-instrumental.flac",
+      "label": "DeFormer S pitched stems"
+    },
+    {
+      "file": "16-deformer-m-piano.flac",
+      "label": "DeFormer M Piano"
+    },
+    {
+      "file": "17-deformer-m-instrumental.flac",
+      "label": "DeFormer M pitched stems"
+    },
+    {
+      "file": "18-uvr-mdx-hq1.flac",
+      "label": "UVR MDX-Net Inst HQ1"
     }
   ]
 }

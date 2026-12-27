@@ -24,15 +24,15 @@ export function loopPosition(position,elapsed,start,end) {
   if(end<=start)return start;
   return start+((position-start+Math.max(0,elapsed))%(end-start)+(end-start))%(end-start);
 }
-export function routeTargets(id, selection, mode, db=0) {
-  const g=dbGain(db);
-  return mode==='split' ? [0,id===selection.left?g:0,id===selection.right?g:0] :
-                         [id===selection.stereo?g:0,0,0];
+export function routeTargets(id, selection, mode, db=0, differenceReference=null) {
+  const g=dbGain(db), sub=id===differenceReference?1:0;
+  return mode==='split' ? [0,((id===selection.left?1:0)-sub)*g,((id===selection.right?1:0)-sub)*g] :
+                         [((id===selection.stereo?1:0)-sub)*g,0,0];
 }
 export class CompareEngine {
   constructor(ctx) {
     this.ctx=ctx;this.tracks=[];this.playing=false;this.position=0;this.started=0;
-    this.mode='stereo';this.selection={stereo:null,left:null,right:null};
+    this.mode='stereo';this.differenceReference=null;this.monitor=null;this.selection={stereo:null,left:null,right:null};
     this.loopEnabled=true;this.loopStart=0;this.loopEnd=null;this.timer=null;this.partial=[];
     this.master=ctx.createGain();this.master.gain.value=.8;this.master.connect(ctx.destination);
   }
@@ -60,7 +60,7 @@ export class CompareEngine {
   remove(id) {
     const t=this.tracks.find(t=>t.id===id);if(!t)return;
     const was=this.playing,p=this.time;this.stopSources();
-    this.tracks=this.tracks.filter(x=>x!==t);
+    this.tracks=this.tracks.filter(x=>x!==t);if(this.differenceReference===id)this.differenceReference=null;
     for(const n of [t.direct,t.mono,t.left,t.right,t.stereo])n.disconnect();
     for(const key of Object.keys(this.selection))if(this.selection[key]===id)this.selection[key]=this.tracks[0]?.id??null;
     this.position=clamp(p,0,this.duration);this.playing=false;
@@ -78,6 +78,14 @@ export class CompareEngine {
     this.applyRoutes();
   }
   swap(){[this.selection.left,this.selection.right]=[this.selection.right,this.selection.left];this.applyRoutes()}
+  setMonitor(buffer=null,offset=0){
+    if(!buffer&&!this.monitor)return;
+    const playing=this.playing,position=this.time;this.stopSources();
+    if(this.monitor){this.monitor.direct.disconnect();this.monitor.mono.disconnect();this.monitor=null}
+    if(buffer){const direct=this.ctx.createGain(),mono=this.ctx.createGain();direct.connect(this.master);this.monitor={buffer,offset,direct,mono,sources:new Set()}}
+    if(playing)this.restart(position);else this.applyRoutes(0);
+  }
+  setDifference(referenceId=null){this.differenceReference=this.tracks.some(t=>t.id===referenceId)?referenceId:null;this.applyRoutes()}
   setVolume(v){this.master.gain.setTargetAtTime(clamp(v,0,1),this.ctx.currentTime,.006)}
   setLevel(id,db){const t=this.tracks.find(t=>t.id===id);if(t){t.db=clamp(db,-24,12);this.applyRoutes()}}
   setOffset(id,offset){const t=this.tracks.find(t=>t.id===id);if(!t)return;const p=this.time;t.offset=clamp(offset,-60,60);if(this.playing)this.restart(p);else this.position=clamp(p,0,this.duration)}
@@ -92,7 +100,7 @@ export class CompareEngine {
   applyRoutes(ramp=.008){
     const now=this.ctx.currentTime;
     for(const t of this.tracks){
-      const values=routeTargets(t.id,this.selection,this.mode,t.db);
+      const values=this.monitor?[0,0,0]:routeTargets(t.id,this.selection,this.mode,t.db,this.differenceReference);
       [t.direct,t.left,t.right].forEach((node,i)=>{
         const p=node.gain;
         if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(now);
@@ -124,7 +132,7 @@ export class CompareEngine {
   }
   stopSources(){
     if(this.timer!==null){clearInterval(this.timer);this.timer=null}this.partial=[];
-    for(const t of this.tracks)for(const s of t.sources){try{s.stop()}catch{}s.disconnect();t.sources.delete(s)}
+    for(const t of [...this.tracks,...(this.monitor?[this.monitor]:[])])for(const s of t.sources){try{s.stop()}catch{}s.disconnect();t.sources.delete(s)}
   }
   start(position=this.position){
     if(!this.tracks.length||this.duration<=0)return;
@@ -134,7 +142,7 @@ export class CompareEngine {
     if(this.loopEnabled&&(this.position<a||this.position>=b))this.position=a;
     else if(!this.loopEnabled&&this.position>=this.duration)this.position=0;
     this.started=this.ctx.currentTime+.04;this.playing=true;this.applyRoutes(0);
-    for(const t of this.tracks){
+    for(const t of [...this.tracks,...(this.monitor?[this.monitor]:[])]){
       if(this.loopEnabled){
         // All timings here refer to the same timeline, not each track's individual length.
         if(a+t.offset>=0&&b+t.offset<=t.buffer.duration+1e-7){

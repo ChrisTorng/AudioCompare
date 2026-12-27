@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict');
+const assert=require('node:assert/strict');const path=require('node:path');const files=require('node:fs');const count=JSON.parse(files.readFileSync(path.join(__dirname,'..','demo','manifest.json'),'utf8')).tracks.length;
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
  const browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'msedge',args:['--mute-audio']});
@@ -6,8 +6,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   const page=await browser.newPage({viewport:{width:1200,height:820}});
   const failures=[];page.on('pageerror',e=>failures.push(e.message));
   await page.goto(process.env.AUDIOCOMPARE_URL||'http://127.0.0.1:8767/');
-  await page.waitForFunction(()=>document.querySelectorAll('.track').length===9&&document.querySelector('#status').textContent.includes('Demo ready'),{},{timeout:60000});
-  assert.equal(await page.locator('.track').count(),9);
+  await page.waitForFunction(n=>document.querySelectorAll('.track').length===n&&document.querySelector('#status').textContent.includes('Demo ready'),count,{timeout:120000});
+  assert.equal(await page.locator('.track').count(),count);
   assert.equal(await page.locator('#loop-enabled').isChecked(),true);
   assert.equal(Number(await page.locator('#loop-to').inputValue()),30);
   assert.equal(await page.locator('#spec-grid .spec-card').count(),1);
@@ -33,6 +33,21 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(Number(await page.locator('#seek').inputValue()),10);
   assert.equal(Number(await page.locator('#loop-to').inputValue()),20);
   assert((await page.locator('#markers button').nth(1).textContent()).includes('Strongest'));
+  assert((await page.locator('#detail-range').textContent()).includes('0:10.00'));
+  assert((await page.locator('#detail-range').textContent()).includes('0:20.00'));
+  assert.equal(await page.locator('#loop-dividers i').count(),2);
+  assert(await page.locator('#loop-wave').evaluate(c=>new Set(c.getContext('2d').getImageData(0,0,c.width,c.height).data).size>12));
+  await page.locator('.track').nth(2).locator('.exclude').click();
+  assert.equal(await page.locator('.track:visible').count(),count-1);
+  await page.click('#show-hidden');assert.equal(await page.locator('.track:visible').count(),count);
+  await page.locator('.track').nth(2).locator('.exclude').click();assert.equal(await page.locator('.track:visible').count(),count);
+  await page.locator('.track').nth(3).locator('.winner').click();assert((await page.locator('#winner-label').textContent()).includes('Wavelet'));
+  await page.locator('.track').nth(3).locator('.listen').click();await page.check('#difference');
+  await page.waitForFunction(()=>document.querySelector('#spec-grid .spec-card[data-kind=difference]'));
+  await page.selectOption('#difference-part','added');await page.waitForFunction(()=>document.querySelector('#difference-state').textContent.includes('Approx. added'),{},{timeout:60000});
+  await page.selectOption('#difference-part','reduced');await page.waitForFunction(()=>document.querySelector('#difference-state').textContent.includes('Approx. removed'));
+  await page.uncheck('#difference');
+  assert.equal(await page.locator('#difference-part').isDisabled(),true);
   // Set a short, custom range and verify repeated wrap without transport stopping.
   await page.click('#loop-full');await page.locator('#loop-from').fill('2');await page.locator('#loop-from').press('Enter');await page.locator('#loop-to').fill('2.30');await page.locator('#loop-to').press('Enter');await page.locator('#loop-to').blur();
   assert.equal(Number(await page.locator('#loop-from').inputValue()),2);assert.equal(Number(await page.locator('#loop-to').inputValue()),2.3);
@@ -54,6 +69,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     return [.20,.60,1.0,1.40].map(t=>[out.getChannelData(0)[Math.floor(t*48000)],out.getChannelData(1)[Math.floor(t*48000)]]);
   });
   const want=[[.1,.3],[.5,.7],[.2,.6],[.6,.2]];
+  const diff=await page.evaluate(async()=>{
+   const {CompareEngine}=await import('./engine.js');const c=new OfflineAudioContext(2,48000,48000),e=new CompareEngine(c),a=c.createBuffer(2,48000,48000),b=c.createBuffer(2,48000,48000);
+   a.getChannelData(0).fill(.1);a.getChannelData(1).fill(.3);b.getChannelData(0).fill(.5);b.getChannelData(1).fill(.7);
+   e.add('a',a);e.add('b',b);e.master.gain.value=1;e.select('stereo','b');e.setDifference('a');e.start();
+   const out=await c.startRendering();return [out.getChannelData(0)[10000],out.getChannelData(1)[10000]];
+  });assert(diff.every(v=>Math.abs(v-.4)<1e-5),JSON.stringify(diff));
+  const monitor=await page.evaluate(async()=>{
+    const {CompareEngine}=await import('./engine.js');const c=new OfflineAudioContext(2,48000,48000),e=new CompareEngine(c),a=c.createBuffer(2,48000,48000),m=c.createBuffer(2,48000,48000);
+    a.getChannelData(0).fill(.2);a.getChannelData(1).fill(.7);m.getChannelData(0).fill(.12);m.getChannelData(1).fill(-.14);
+    e.add('a',a);e.master.gain.value=1;e.setMonitor(m,0);e.start();const out=await c.startRendering();return [out.getChannelData(0)[10000],out.getChannelData(1)[10000]];
+  });assert(Math.abs(monitor[0]-.12)<1e-5&&Math.abs(monitor[1]+.14)<1e-5,JSON.stringify(monitor));
   for(let i=0;i<want.length;i++)for(let ch=0;ch<2;ch++)assert(Math.abs(values[i][ch]-want[i][ch])<.0001,JSON.stringify(values));
   const loopValues=await page.evaluate(async()=>{
     const {CompareEngine}=await import('./engine.js');const c=new OfflineAudioContext(2,48000,48000),e=new CompareEngine(c);
@@ -68,12 +94,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   for(let i=0;i<loopWant.length;i++)for(let ch=0;ch<2;ch++)assert(Math.abs(loopValues[i][ch]-loopWant[i][ch])<.002,JSON.stringify(loopValues));
   if(process.env.VIDEO_TEST_PATH){
     await page.locator('#files').setInputFiles(process.env.VIDEO_TEST_PATH);
-    await page.waitForFunction(()=>document.querySelectorAll('.track').length===10,{},{timeout:90000});
-    assert.equal(await page.locator('.track').count(),10);
+    await page.waitForFunction(n=>document.querySelectorAll('.track').length===n,count+1,{timeout:90000});
+    assert.equal(await page.locator('.track').count(),count+1);
   }
+  await page.locator('#folder').setInputFiles(path.join(__dirname,'..','demo'));
+  await page.waitForFunction(n=>document.querySelectorAll('.track').length===n&&document.querySelector('#status').textContent.includes('Folder ready:'),count,{timeout:120000});
+  assert.equal(await page.locator('.track').count(),count);assert.equal(await page.locator('#markers button').count(),3);
+  assert.equal(await page.locator('.track').first().locator('b').textContent(),'Original');
+  assert.equal(await page.locator('#reference option:checked').textContent(),'Original');
+  if(process.env.SCREENSHOT_PATH){await page.setViewportSize({width:1200,height:1020});await page.locator('#markers button').nth(1).click();await page.locator('.track').nth(2).locator('.right').click();await page.waitForFunction(()=>document.querySelector('#spec-status').textContent.includes('Magma'));await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:process.env.SCREENSHOT_PATH,fullPage:false});}
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   await page.click('#clear');assert.equal(await page.locator('.track').count(),0);assert.equal(await page.locator('#demo').isEnabled(),true);assert.deepEqual(failures,[]);
-  console.log('PASS: nine real demo decodes, live switching, split and swap, seek, offline sample-accurate stereo routing, loop boundaries including partial track silence, custom range, reference waveform, spectrum diff, optional video import, mobile fit',JSON.stringify({values,loopValues}));
+  console.log('PASS: real demo decodes, folder import, exclusions and winner, cropped range, exact and STFT residual, live switching, split and swap, seek, offline sample-accurate stereo routing, loop boundaries including partial track silence, custom range, reference waveform, spectrum diff, optional video import, mobile fit',JSON.stringify({values,loopValues}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

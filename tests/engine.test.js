@@ -10,3 +10,12 @@ test('loop position wraps on shared clock and never grows outside segment',()=>{
 test('partial recording only schedules audible overlap on common timeline',()=>{assert.deepEqual(segmentSchedule(0,10,-2,5,100),{when:102,offset:0,duration:5});assert.deepEqual(segmentSchedule(0,10,2,5,100),{when:100,offset:2,duration:3});assert.equal(segmentSchedule(0,1,-2,5,100),null)});
 import {waveBands,magma,diffColor} from '../visuals.js';
 test('difference bands distinguish additions and reductions without normalization',()=>{assert.deepEqual(waveBands(.75,.5),{common:.5,added:.25,reduced:0});assert.deepEqual(waveBands(.25,.5),{common:.25,added:0,reduced:.25});assert.deepEqual(magma(0),[0,0,3]);assert.deepEqual(magma(1),[251,252,73]);assert.ok(diffColor(12,-30)[0]>diffColor(12,-30)[2]);assert.ok(diffColor(-12,-30)[2]>diffColor(-12,-30)[0])});
+
+test('exact residual subtracts reference in stereo and each split ear',()=>{const s={stereo:'b',left:'a',right:'b'};assert.deepEqual(routeTargets('a',s,'stereo',0,'a'),[-1,0,0]);assert.deepEqual(routeTargets('b',s,'stereo',0,'a'),[1,0,0]);assert.deepEqual(routeTargets('a',s,'split',0,'a'),[0,0,-1]);assert.deepEqual(routeTargets('b',s,'split',0,'a'),[0,0,1])});
+import {splitResidual} from '../difference.js';
+test('added and removed dominant components reconstruct the signed residual',()=>{
+ const n=8192,a=Float32Array.from({length:n},(_,i)=>.3*Math.sin(2*Math.PI*128*i/1024)),r=Float32Array.from({length:n},(_,i)=>.2*Math.sin(2*Math.PI*32*i/1024)),{added,reduced}=splitResidual(a,r);
+ let ea=0,er=0,err=0;for(let i=1024;i<n-1024;i++){ea+=(added[i]-a[i])**2;er+=(reduced[i]-r[i])**2;err+=((added[i]-reduced[i])-(a[i]-r[i]))**2}
+ assert(Math.sqrt(ea/(n-2048))<.0001);assert(Math.sqrt(er/(n-2048))<.0001);assert(err<1e-9);
+ const same=splitResidual(a,a);assert(same.added.every(x=>x===0));assert(same.reduced.every(x=>x===0));
+});

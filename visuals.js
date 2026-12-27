@@ -14,31 +14,37 @@ export function makePeaks(buffer,bins=BINS){
 export function peakAt(track,start,end){
   if(!track||!track.peaks||end+track.offset<=0||start+track.offset>=track.buffer.duration)return 0;
   const n=track.peaks.length,d=track.buffer.duration;
+  // When zoomed closer than one cached bin, measure the actual source samples.
+  if(end-start<d/n){
+    const b=track.buffer,l=b.getChannelData(0),r=b.numberOfChannels>1?b.getChannelData(1):l;
+    const a=clamp(Math.floor((start+track.offset)*b.sampleRate),0,l.length),z=clamp(Math.ceil((end+track.offset)*b.sampleRate),a,l.length);
+    let v=0;for(let i=a;i<z;i++)v=Math.max(v,Math.abs(l[i]),Math.abs(r[i]));return v*dbGain(track.db);
+  }
   const a=clamp(Math.floor((start+track.offset)/d*n),0,n-1),b=clamp(Math.ceil((end+track.offset)/d*n),a+1,n);
   let v=0;for(let i=a;i<b;i++)v=Math.max(v,track.peaks[i]);
   return v*dbGain(track.db);
 }
 export function waveBands(actual,reference){return {common:Math.min(actual,reference),added:Math.max(0,actual-reference),reduced:Math.max(0,reference-actual)}}
-export function drawWave(canvas,t,reference,duration,position){
+export function drawWave(canvas,t,reference,duration,position,start=0,end=duration,markers=[]){
   if(!canvas||!t)return;
-  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;if(!w||!h||duration<=0)return;
+  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;if(!w||!h||end<=start)return;
   const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
   if(canvas.width!==pw||canvas.height!==ph){canvas.width=pw;canvas.height=ph}
-  const key=[pw,ph,duration,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db].join('|');
+  const key=[pw,ph,start,end,t.id,t.offset,t.db,reference?.id,reference?.offset,reference?.db,markers.map(m=>m.time).join(',')].join('|');
   if(canvas._waveKey!==key){
     const bg=document.createElement('canvas');bg.width=pw;bg.height=ph;
     const g=bg.getContext('2d');g.fillStyle=BG;g.fillRect(0,0,pw,ph);
     for(let i=0;i<pw;i++){
-      const start=i/pw*duration,end=(i+1)/pw*duration;
-      const a=peakAt(t,start,end),b=reference?peakAt(reference,start,end):a;
+      const from=start+i/pw*(end-start),to=start+(i+1)/pw*(end-start);
+      const a=peakAt(t,from,to),b=reference?peakAt(reference,from,to):a;
       const bands=waveBands(a,b);
       const base=Math.min(ph,bands.common*(ph-1)),top=Math.min(ph,Math.max(a,b)*(ph-1));
       g.fillStyle=COMMON;g.fillRect(i,ph-base,1,base);
       if(top>base){g.fillStyle=bands.added>0?POS:NEG;g.fillRect(i,ph-top,1,top-base)}
     }
-    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
+    g.fillStyle='#46515f';g.fillRect(0,ph-1,pw,1);for(const m of markers){if(m.time>start&&m.time<end){g.fillStyle='#8ecee3';g.fillRect(Math.round((m.time-start)/(end-start)*pw),0,Math.max(1,2*dpr),ph)}}canvas._waveBg=bg;canvas._waveKey=key;canvas._cursor=null;
   }
-  const x=Math.round(clamp(position/duration,0,1)*(pw-1));if(canvas._cursor===x)return;
+  const x=Math.round(clamp((position-start)/(end-start),0,1)*(pw-1));if(canvas._cursor===x)return;
   const g=canvas.getContext('2d');g.drawImage(canvas._waveBg,0,0);g.fillStyle='#75e5d4';g.fillRect(x,0,Math.max(1,dpr),ph);canvas._cursor=x;
 }
 // Exact palette stops and contrast curve from the old music-player gen_visuals.py.
@@ -71,13 +77,13 @@ function bands(sr){
  return edges.slice(0,-1).map((a,i)=>[clamp(a,0,N/2-1),clamp(Math.max(a+1,edges[i+1]),1,N/2)])
 }
 const cache=new WeakMap();
-export async function spectrogram(track,duration,valid=()=>true){
- const key=[duration,track.offset,track.db].join('|'),cached=cache.get(track);if(cached?.key===key)return cached.data;
+export async function spectrogram(track,duration,valid=()=>true,start=0,end=duration){
+ const key=[start,end,track.offset,track.db].join('|'),cached=cache.get(track);if(cached?.key===key)return cached.data;
  const data=new Float32Array(W*H),re=new Float32Array(N),im=new Float32Array(N),ranges=bands(track.buffer.sampleRate);
  const scale=4/N;
  for(let x=0;x<W;x++){
    if(x%24===0){await new Promise(r=>setTimeout(r,0));if(!valid())return null}
-   fftAt(track,(x+.5)/W*duration,re,im);
+   fftAt(track,start+(x+.5)/W*(end-start),re,im);
    for(let y=0;y<H;y++){
      const [a,b]=ranges[y];let max=0;for(let k=a;k<b;k++)max=Math.max(max,re[k]**2+im[k]**2);
      data[(H-1-y)*W+x]=Math.max(-120,10*Math.log10(max*scale*scale+1e-12)+track.db);
